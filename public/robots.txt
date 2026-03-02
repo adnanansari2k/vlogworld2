@@ -1,5 +1,5 @@
 # VlogWorld â€” robots.txt
-# https://vlogworld.netlify.app/robots.txt
+# https://vlogworld2.netlify.app/robots.txt
 
 User-agent: *
 Allow: /
@@ -7,4 +7,4 @@ Allow: /
 # Block any admin or private paths if added later
 # Disallow: /admin/
 
-Sitemap: https://vlogworld.netlify.app/sitemap.xml
+Sitemap: https://vlogworld2.netlify.app/sitemap.xml
