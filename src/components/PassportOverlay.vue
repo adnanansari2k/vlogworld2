@@ -1,6 +1,9 @@
 <script setup>
 import { computed } from 'vue';
 import { getters, actions, store } from '../stores/vlogStore';
+import { useCountry } from "../assets/useCountry";
+
+const { getFlag } = useCountry();
 
 const emit = defineEmits(['close']);
 

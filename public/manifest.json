@@ -1,0 +1,18 @@
+{
+"short_name": "VlogWorld",
+"name": "VlogWorld: Journey Tracker",
+"icons": [
+{
+"src": "https://www.google.com/search?q=https://cdn-icons-png.flaticon.com/512/826/826070.png",
+"sizes": "512x512",
+"type": "image/png",
+"purpose": "any maskable"
+}
+],
+"start_url": "/",
+"background_color": "#0f172a",
+"display": "standalone",
+"scope": "/",
+"theme_color": "#0f172a",
+"description": "Interactive map for your travel adventures."
+}

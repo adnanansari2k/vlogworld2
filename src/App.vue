@@ -1,12 +1,15 @@
 <script setup>
-import { computed } from 'vue';
+import { ref, computed } from 'vue';
 import { store, actions, getters } from './stores/vlogStore';
 import MapView from './components/MapView.vue';
 import FeedList from './components/FeedList.vue';
 import FilterBar from './components/FilterBar.vue';
 import VideoPlayer from './components/VideoPlayer.vue';
 import SeriesGrid from './components/SeriesGrid.vue';
-import PassportOverlay from './components/PassportOverlay.vue';
+import PassportModal from './components/PassportModal.vue';
+import AdminUploader from './components/AdminUploader.vue';
+
+const showAdmin = ref(false);
 
 const countryCount = computed(() => {
     try { return getters.collectedCount.value || 0; }
@@ -54,9 +57,16 @@ const startExploring = () => {
                 <div class="glass-btn brand-pill" @click="actions.resetFilters">
                     <i class="fa-solid fa-earth-americas"></i> VlogWorld
                 </div>
-                <div class="glass-btn passport-pill" @click="store.showPassport = true">
-                    <i class="fa-solid fa-passport"></i>
-                    <span class="badge">{{ countryCount }}</span>
+                <div class="nav-right">
+                    <!-- Admin data manager button -->
+                    <button class="glass-btn admin-pill" @click="showAdmin = true" title="Data Manager">
+                        <i class="fa-solid fa-database"></i>
+                    </button>
+                    <!-- Passport / achievements -->
+                    <div class="glass-btn passport-pill" @click="store.showPassport = true">
+                        <i class="fa-solid fa-passport"></i>
+                        <span class="badge">{{ countryCount }}</span>
+                    </div>
                 </div>
             </div>
             <MapView />
@@ -78,7 +88,8 @@ const startExploring = () => {
         </div>
 
         <!-- OVERLAYS -->
-        <PassportOverlay v-if="store.showPassport" @close="store.showPassport = false" />
+        <PassportModal v-if="store.showPassport" @close="store.showPassport = false" />
+        <AdminUploader v-if="showAdmin" @close="showAdmin = false" />
     </div>
 </template>
 
@@ -170,9 +181,11 @@ body {
 .map-viewport { height: 40%; position: relative; border-bottom: 1px solid var(--border-ui); z-index: 10; flex-shrink: 0; }
 .floating-nav { 
     position: absolute; top: 16px; left: 16px; right: 16px; 
-    z-index: 1000; display: flex; justify-content: space-between; 
+    z-index: 1000; display: flex; justify-content: space-between; align-items: center;
     pointer-events: none; 
 }
+.nav-right { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
+
 .glass-btn {
     background: rgba(255,255,255,0.8);
     backdrop-filter: blur(12px);
@@ -191,6 +204,15 @@ body {
     transition: all 0.2s;
 }
 .glass-btn:active { transform: scale(0.96); }
+
+/* Admin button â€” compact icon-only pill */
+.admin-pill {
+    padding: 10px 14px;
+    color: #475569;
+    font-size: 0.8rem;
+}
+.admin-pill:hover { background: rgba(15,23,42,0.85); color: white; }
+
 .passport-pill { background: #fffbeb; color: #92400e; border-color: #fef3c7; }
 .badge { background: #92400e; color: white; padding: 2px 8px; border-radius: 12px; font-size: 0.75rem; }
 
@@ -216,4 +238,3 @@ body {
 .spinning { animation: spin 5s linear infinite; }
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 </style>
-
