@@ -6,7 +6,7 @@
 
   <!-- Main app -->
   <url>
-    <loc>https://vlogworld.netlify.app/</loc>
+    <loc>https://vlogworld2.netlify.app/</loc>
     <lastmod>2025-01-01</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
@@ -15,7 +15,7 @@
   <!-- Add more URLs here as you add routes/pages -->
   <!-- Example when you add country pages:
   <url>
-    <loc>https://vlogworld.netlify.app/country/kazakhstan</loc>
+    <loc>https://vlogworld2.netlify.app/country/kazakhstan</loc>
     <lastmod>2025-01-01</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
