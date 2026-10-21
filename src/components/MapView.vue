@@ -18,9 +18,13 @@ const initMap = () => {
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    L.tileLayer('https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json?key=cb1_4qrd_1_49799b197c576d366235040f', {
-        maxZoom: 19
-    }).addTo(map);
+    
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=cb1_4qrd_1_49799b197c576d366235040f', {
+    maxZoom: 19,
+    subdomains: 'abcd',
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+}).addTo(map);
+
 
     watch(() => store.isMapExpanded, () => {
         setTimeout(() => { if (map) map.invalidateSize(true); }, 400);
