@@ -18,7 +18,7 @@ const initMap = () => {
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/15/16046/12355.png?key=cb1_4qrd_1_49799b197c576d366235040f', {
         maxZoom: 19
     }).addTo(map);
 
