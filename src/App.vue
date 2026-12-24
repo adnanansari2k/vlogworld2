@@ -176,9 +176,9 @@ body {
 .entry-loader { opacity: 0.6; font-size: 0.9rem; font-weight: 600; }
 
 /* MAIN SHELL */
-.app-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; transition: all 0.4s ease; }
+.app-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; width: 100vw; overflow: hidden; }
 
-.map-viewport { height: 40%; position: relative; border-bottom: 1px solid var(--border-ui); z-index: 10; flex-shrink: 0; }
+.map-viewport { height: 40%; width: 100%; position: relative; border-bottom: 1px solid var(--border-ui); z-index: 10; flex-shrink: 0; background: #0b1120; }
 .floating-nav { 
     position: absolute; top: 16px; left: 16px; right: 16px; 
     z-index: 1000; display: flex; justify-content: space-between; align-items: center;
@@ -187,48 +187,62 @@ body {
 .nav-right { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
 
 .glass-btn {
-    background: rgba(255,255,255,0.8);
-    backdrop-filter: blur(12px);
-    padding: 10px 20px;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    padding: 9px 18px;
     border-radius: 40px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     font-weight: 800;
-    color: var(--txt-main);
-    box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+    color: #f8fafc;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
     pointer-events: auto;
     cursor: pointer;
-    font-size: 0.9rem;
-    border: 1px solid rgba(255,255,255,0.5);
-    transition: all 0.2s;
+    font-size: 0.88rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: all 0.2s ease;
 }
+.glass-btn:hover { background: rgba(15, 23, 42, 0.9); border-color: rgba(96, 165, 250, 0.45); }
 .glass-btn:active { transform: scale(0.96); }
 
-/* Admin button â€” compact icon-only pill */
-.admin-pill {
-    padding: 10px 14px;
-    color: #475569;
-    font-size: 0.8rem;
-}
-.admin-pill:hover { background: rgba(15,23,42,0.85); color: white; }
+.brand-pill i { color: #38bdf8; }
 
-.passport-pill { background: #fffbeb; color: #92400e; border-color: #fef3c7; }
-.badge { background: #92400e; color: white; padding: 2px 8px; border-radius: 12px; font-size: 0.75rem; }
+/* Admin button — compact icon-only pill */
+.admin-pill {
+    padding: 9px 13px;
+    color: #cbd5e1;
+    font-size: 0.82rem;
+}
+.admin-pill:hover { background: rgba(30, 41, 59, 0.95); color: #ffffff; }
+
+.passport-pill { background: rgba(120, 53, 15, 0.65); color: #fde68a; border-color: rgba(251, 191, 36, 0.35); }
+.passport-pill:hover { background: rgba(120, 53, 15, 0.88); border-color: rgba(251, 191, 36, 0.6); }
+.badge { background: #f59e0b; color: #0f172a; padding: 2px 8px; border-radius: 12px; font-size: 0.72rem; font-weight: 800; }
 
 .content-viewport { height: 60%; background: white; overflow: hidden; position: relative; display: flex; flex-direction: column; }
 .full-view { height: 100%; display: flex; flex-direction: column; }
 .flex-column { display: flex; flex-direction: column; }
 .scroll-container { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
-/* MAP EXPANDED */
-.map-expanded .map-viewport { height: 100%; border: none; }
-.map-expanded .content-viewport { height: 0; display: none; }
-
 @media (min-width: 768px) {
     .app-shell { flex-direction: row-reverse; }
-    .map-viewport { height: 100%; width: 60%; border-bottom: none; border-left: 1px solid var(--border-ui); }
+    .map-viewport { height: 100%; width: 60%; border-bottom: none; border-left: 1px solid rgba(15, 23, 42, 0.12); }
     .content-viewport { height: 100%; width: 40%; }
+}
+
+/* MAP EXPANDED — placed after media query so it overrides desktop width: 60% */
+.app-shell.map-expanded .map-viewport {
+    height: 100%;
+    width: 100%;
+    flex: 1 1 100%;
+    border: none;
+}
+.app-shell.map-expanded .content-viewport {
+    height: 0;
+    width: 0;
+    display: none;
 }
 
 /* TRANSITIONS */
