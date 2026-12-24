@@ -17,8 +17,11 @@ export const signAdminToken = (secret) => {
 };
 
 export const verifyAdminToken = (authHeader, secret) => {
-  if (!authHeader || !secret) return false;
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (typeof authHeader !== 'string' || !secret) return false;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const token = match[1].trim();
+  if (!token) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
@@ -40,6 +43,10 @@ export default async (req) => {
     return new Response(null, { status: 204 });
   }
 
+  if (req.method !== 'POST') {
+    return Response.json({ ok: false, error: 'Method not allowed' }, { status: 405 });
+  }
+
   const secret = process.env.ADMIN_PASSWORD;
   if (!secret) {
     return Response.json(
@@ -51,10 +58,6 @@ export default async (req) => {
     );
   }
 
-  if (req.method !== 'POST') {
-    return Response.json({ ok: false, error: 'Method not allowed' }, { status: 405 });
-  }
-
   let body;
   try {
     body = await req.json();
@@ -62,10 +65,18 @@ export default async (req) => {
     return Response.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
   }
 
+  const getServerFeatures = () => ({
+    youtubeApi: Boolean(process.env.YOUTUBE_API_KEY),
+    geminiAi: Boolean(process.env.GEMINI_API_KEY)
+  });
+
   // Allow checking an existing session token
   if (body?.action === 'verify') {
     const valid = verifyAdminToken(req.headers.get('authorization'), secret);
-    return Response.json({ ok: valid }, { status: valid ? 200 : 401 });
+    if (!valid) {
+      return Response.json({ ok: false }, { status: 401 });
+    }
+    return Response.json({ ok: true, features: getServerFeatures() }, { status: 200 });
   }
 
   const submitted = typeof body?.password === 'string' ? body.password : '';
@@ -81,9 +92,6 @@ export default async (req) => {
   return Response.json({
     ok: true,
     token: signAdminToken(secret),
-    features: {
-      youtubeApi: Boolean(process.env.YOUTUBE_API_KEY),
-      geminiAi: Boolean(process.env.GEMINI_API_KEY)
-    }
+    features: getServerFeatures()
   });
 };

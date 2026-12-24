@@ -37,14 +37,25 @@ const slugify = (str) =>
     .replace(/^_+|_+$/g, '')
     .slice(0, 48);
 
+const ALLOWED_YT_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be'
+]);
+
 const parseIsoDurationMin = (iso) => {
-  if (!iso) return 0;
-  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+  if (!iso || typeof iso !== 'string') return 0;
+  const match = iso.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/);
   if (!match) return 0;
-  const h = Number(match[1] || 0);
-  const m = Number(match[2] || 0);
-  const s = Number(match[3] || 0);
-  return Math.max(1, Math.round(h * 60 + m + s / 60));
+  const d = Number(match[1] || 0);
+  const h = Number(match[2] || 0);
+  const m = Number(match[3] || 0);
+  const s = Number(match[4] || 0);
+  const total = d * 1440 + h * 60 + m + s / 60;
+  if (total <= 0) return 0;
+  return Math.max(1, Math.round(total));
 };
 
 const parseYouTubeInput = (raw) => {
@@ -71,6 +82,10 @@ const parseYouTubeInput = (raw) => {
     return null;
   }
 
+  if (!ALLOWED_YT_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
+    return null;
+  }
+
   const listParam = parsedUrl.searchParams.get('list');
   if (listParam) {
     return { type: 'playlist', id: listParam };
@@ -84,7 +99,13 @@ const parseYouTubeInput = (raw) => {
   if (handleMatch) return { type: 'handle', value: handleMatch[1] };
 
   const userMatch = path.match(/\/(?:user|c)\/([^/?#]+)/);
-  if (userMatch) return { type: 'username', value: decodeURIComponent(userMatch[1]) };
+  if (userMatch) {
+    try {
+      return { type: 'username', value: decodeURIComponent(userMatch[1]) };
+    } catch {
+      return null;
+    }
+  }
 
   return null;
 };
@@ -232,7 +253,7 @@ const smartParseVideo = (video) => {
 
   // Pattern 1: "A to B" / "A -> B" / "A → B"
   const routeMatch = title.match(
-    /(?:from\s+)?([A-Z][a-zA-Z\s'-]{2,26}?)\s+(?:to|->|→|➜)\s+([A-Z][a-zA-Z\s'-]{2,26}?)(?=\s*(?:\||-|–|—|,|\(|#|$))/
+    /(?:[Ff]rom\s+)?([A-Z][a-zA-Z\s'-]{2,26}?)\s+(?:to|->|→|➜)\s+([A-Z][a-zA-Z\s'-]{2,26}?)(?=\s*(?:\||-|–|—|,|\(|#|$))/
   );
   if (routeMatch) {
     fromCity = cleanPlace(routeMatch[1]);
@@ -325,11 +346,13 @@ const geocodePlace = async (query) => {
     }
   });
   if (!res.ok) {
-    geocodeCache.set(cacheKey, null);
     return null;
   }
-  const items = await res.json().catch(() => []);
-  const hit = items?.[0];
+  const items = await res.json();
+  if (!Array.isArray(items)) {
+    return null;
+  }
+  const hit = items[0];
   if (!hit) {
     geocodeCache.set(cacheKey, null);
     return null;
@@ -376,9 +399,16 @@ export default async (req) => {
   if (body?.action === 'geocode') {
     const q = String(body.query || '').trim();
     if (!q) return Response.json({ ok: false, error: 'Query is required.' }, { status: 400 });
-    const result = await geocodePlace(q);
-    if (!result) return Response.json({ ok: false, error: `Could not find "${q}".` }, { status: 404 });
-    return Response.json({ ok: true, result });
+    try {
+      const result = await geocodePlace(q);
+      if (!result) return Response.json({ ok: false, error: `Could not find "${q}".` }, { status: 404 });
+      return Response.json({ ok: true, result });
+    } catch (err) {
+      return Response.json(
+        { ok: false, error: err?.message || 'Geocoding service temporarily unavailable.' },
+        { status: 502 }
+      );
+    }
   }
 
   const ytKey = process.env.YOUTUBE_API_KEY;
@@ -428,7 +458,27 @@ export default async (req) => {
 
     const today = new Date().toISOString().split('T')[0];
     const defaultSeriesId = slugify(body?.seriesId || playlistInfo.title || 'moto_journey');
+    const formatFallbackSeriesName = (val) =>
+      String(val || '')
+        .replace(/[_-]+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    const defaultSeriesName =
+      String(playlistInfo.title || '').trim() ||
+      formatFallbackSeriesName(defaultSeriesId) ||
+      'Moto Journey';
     const defaultCreator = String(body?.creatorName || playlistInfo.channelTitle || '').trim();
+    const cleanDescription = (raw) => {
+      const text = String(raw || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      if (text.length <= 1500) return text;
+      let end = 1500;
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+      return text.slice(0, end);
+    };
 
     // Parse all items first
     const drafts = videos.map((v, idx) => {
@@ -446,13 +496,14 @@ export default async (req) => {
       return {
         youtube_id: v.youtube_id,
         title: v.title,
+        description: cleanDescription(v.description),
         creator: defaultCreator || v.channelTitle || 'Unknown Creator',
         duration_min: v.duration_min || 0,
         date_added: (v.publishedAt || '').slice(0, 10) || today,
         series_id: defaultSeriesId,
         series_info: {
           order: v.playlistPosition || idx + 1,
-          name: playlistInfo.title || defaultSeriesId
+          name: defaultSeriesName
         },
         location: {
           city,
@@ -474,54 +525,57 @@ export default async (req) => {
       };
     });
 
-    // Geocode up to 16 unique places server-side (polite spacing for Nominatim)
-    const uniqueQueries = new Set();
-    for (const d of drafts) {
-      if (d.location.city || d.location.country) {
-        uniqueQueries.add([d.location.city, d.location.country].filter(Boolean).join(', '));
-      }
-      if (d.route_start_name) {
-        uniqueQueries.add([d.route_start_name, d.location.country].filter(Boolean).join(', '));
-      }
-    }
-
-    const geoLookup = new Map();
-    let count = 0;
-    for (const q of uniqueQueries) {
-      if (count >= 16) break;
-      try {
-        const hit = await geocodePlace(q);
-        if (hit) geoLookup.set(q, hit);
-      } catch {
-        // Ignore single lookup failure
-      }
-      count++;
-      if (count < Math.min(uniqueQueries.size, 16)) await sleep(180);
-    }
-
-    drafts.forEach((d) => {
-      const destKey = [d.location.city, d.location.country].filter(Boolean).join(', ');
-      const destGeo = destKey ? geoLookup.get(destKey) : null;
-      if (destGeo) {
-        d.location.lat = destGeo.lat;
-        d.location.lng = destGeo.lng;
-        if (!d.location.country && destGeo.country) d.location.country = destGeo.country;
-        if (!d.location.city && destGeo.city) d.location.city = destGeo.city;
-      }
-
-      if (d.route_start_name) {
-        const startKey = [d.route_start_name, d.location.country].filter(Boolean).join(', ');
-        const startGeo = geoLookup.get(startKey);
-        if (startGeo) {
-          d.route_start = {
-            name: d.route_start_name,
-            coordinates: [startGeo.lat, startGeo.lng]
-          };
+    // Skip slow Nominatim geocoding loop by default; only run if explicitly requested (body.geocode === true)
+    let geocodedCount = 0;
+    if (body?.geocode === true) {
+      const uniqueQueries = new Set();
+      for (const d of drafts) {
+        if (d.location.city || d.location.country) {
+          uniqueQueries.add([d.location.city, d.location.country].filter(Boolean).join(', '));
+        }
+        if (d.route_start_name) {
+          uniqueQueries.add([d.route_start_name, d.location.country].filter(Boolean).join(', '));
         }
       }
-    });
 
-    const geocodedCount = drafts.filter((d) => d.location.lat != null && d.location.lng != null).length;
+      const geoLookup = new Map();
+      let count = 0;
+      for (const q of uniqueQueries) {
+        if (count >= 16) break;
+        try {
+          const hit = await geocodePlace(q);
+          if (hit) geoLookup.set(q, hit);
+        } catch {
+          // Ignore single lookup failure
+        }
+        count++;
+        if (count < Math.min(uniqueQueries.size, 16)) await sleep(180);
+      }
+
+      drafts.forEach((d) => {
+        const destKey = [d.location.city, d.location.country].filter(Boolean).join(', ');
+        const destGeo = destKey ? geoLookup.get(destKey) : null;
+        if (destGeo) {
+          d.location.lat = destGeo.lat;
+          d.location.lng = destGeo.lng;
+          if (!d.location.country && destGeo.country) d.location.country = destGeo.country;
+          if (!d.location.city && destGeo.city) d.location.city = destGeo.city;
+        }
+
+        if (d.route_start_name) {
+          const startKey = [d.route_start_name, d.location.country].filter(Boolean).join(', ');
+          const startGeo = geoLookup.get(startKey);
+          if (startGeo) {
+            d.route_start = {
+              name: d.route_start_name,
+              coordinates: [startGeo.lat, startGeo.lng]
+            };
+          }
+        }
+      });
+
+      geocodedCount = drafts.filter((d) => d.location.lat != null && d.location.lng != null).length;
+    }
 
     return Response.json({
       ok: true,

@@ -1,269 +1,488 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
-import { store, getters } from '../stores/vlogStore';
-import { useCountry } from "../assets/useCountry";
+import { ref, computed, watch } from 'vue';
+import { store } from '../stores/vlogStore';
+import { computeRideStats, hasMeaningfulStats, formatSeriesTitle } from '../utils/videoFilters';
+import { useCountry } from '../assets/useCountry';
+
+const props = defineProps({
+  video: {
+    type: Object,
+    default: null
+  }
+});
 
 const { getFlag } = useCountry();
-// â”€â”€ Format helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+const activeVideo = computed(() => props.video || store.currentVideo);
+const stats = computed(() => computeRideStats(activeVideo.value, store.videos));
+const hasStats = computed(() => hasMeaningfulStats(activeVideo.value, stats.value));
+
+const seriesTitle = computed(() => {
+  const sid = activeVideo.value?.series_id;
+  if (!sid) return '';
+  return activeVideo.value?.series_info?.name || formatSeriesTitle(sid, store.videos);
+});
+
 const fmtKm = (km) => {
-    if (!km) return '0 km';
-    return km >= 1000 ? `${(km / 1000).toFixed(1)}k km` : `${Math.round(km)} km`;
+  const n = Number(km) || 0;
+  if (n <= 0) return '—';
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k km` : `${Math.round(n)} km`;
 };
-const fmtAnimKm = (val) => val >= 1000 ? `${(val / 1000).toFixed(1)}k` : `${val}`;
 
-// â”€â”€ Country flags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const fmtElev = (m) => {
+  const n = Number(m) || 0;
+  if (n <= 0) return '—';
+  return `${Math.round(n).toLocaleString()} m`;
+};
 
-
-// â”€â”€ Journey stats â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const journeyStats = computed(() => {
-    const current = store.currentVideo;
-    const allVideos = store.videos || [];
-    const seriesId = current?.series_id;
-    const currentOrder = current?.series_info?.order || 0;
-    const seriesVideos = allVideos
-        .filter(v => v.series_id === seriesId && v.series_info?.order != null)
-        .sort((a, b) => a.series_info.order - b.series_info.order);
-
-    let seriesSoFar = 0, highestElev = 0, totalSeriesDist = 0;
-    const countriesSoFar = new Set();
-    const elevationPoints = [];
-
-    for (const v of seriesVideos) {
-        totalSeriesDist += (v.distance_km || 0);
-        if (v.series_info.order <= currentOrder) {
-            seriesSoFar += (v.distance_km || 0);
-            const e = v.elevation?.max_m || 0;
-            if (e > highestElev) highestElev = e;
-            if (v.location?.country) countriesSoFar.add(v.location.country);
-        }
-        elevationPoints.push({
-            order: v.series_info.order,
-            elev: v.elevation?.max_m || 0,
-            city: v.location?.city || '',
-            isCurrent: v.id === current?.id
-        });
-    }
-
-    const totalEpisodes = seriesVideos.length;
-    const progressPct = totalEpisodes > 0 ? Math.round((currentOrder / totalEpisodes) * 100) : 0;
-    const distancePct = totalSeriesDist > 0 ? Math.round((seriesSoFar / totalSeriesDist) * 100) : 0;
-    const seriesTitle = seriesId?.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || '';
-
-    return {
-        episodeDist: current?.distance_km || 0,
-        seriesSoFar, highestElev, totalSeriesDist,
-        progressPct, distancePct,
-        totalEpisodes, currentOrder, seriesTitle,
-        countries: [...countriesSoFar],
-        elevationPoints
-    };
+const distancePct = computed(() => {
+  const { seriesSoFarKm, seriesTotalKm } = stats.value;
+  if (!seriesTotalKm) return 0;
+  return Math.min(100, Math.round((seriesSoFarKm / seriesTotalKm) * 100));
 });
 
-// â”€â”€ Expandable insights â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+const hasElevationProfile = computed(() => {
+  const pts = stats.value.elevationPoints || [];
+  return pts.length >= 2 && pts.some((p) => Number(p.elev) > 0);
+});
+
 const insightsOpen = ref(false);
-const toggleInsights = () => { insightsOpen.value = !insightsOpen.value; };
+watch(
+  () => activeVideo.value?.youtube_id || activeVideo.value?.id,
+  () => {
+    insightsOpen.value = false;
+  }
+);
 
-// â”€â”€ Animated counters â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const animEpisodeDist = ref(0);
-const animSeriesDist  = ref(0);
-const animElev        = ref(0);
+const sparkline = computed(() => {
+  const pts = stats.value.elevationPoints || [];
+  if (pts.length < 2) return { path: '', fill: '', dots: [], width: 320, height: 96 };
+  const W = 320;
+  const H = 96;
+  const padX = 12;
+  const padY = 14;
+  const maxE = Math.max(...pts.map((p) => Number(p.elev) || 0), 1);
+  const xs = pts.map((_, i) => padX + (i / (pts.length - 1)) * (W - padX * 2));
+  const ys = pts.map((p) => H - padY - (((Number(p.elev) || 0) / maxE) * (H - padY * 2)));
 
-const animateTo = (refVal, target, duration = 900) => {
-    const start = performance.now();
-    const step = (now) => {
-        const t = Math.min((now - start) / duration, 1);
-        const ease = 1 - Math.pow(1 - t, 3);
-        refVal.value = Math.round(target * ease);
-        if (t < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-};
-
-const runAnimation = () => {
-    animEpisodeDist.value = 0; animSeriesDist.value = 0; animElev.value = 0;
-    setTimeout(() => {
-        animateTo(animEpisodeDist, journeyStats.value.episodeDist);
-        animateTo(animSeriesDist,  journeyStats.value.seriesSoFar, 1100);
-        animateTo(animElev,        journeyStats.value.highestElev, 1300);
-    }, 200);
-};
-
-onMounted(runAnimation);
-watch(() => store.currentVideo?.id, runAnimation);
-
-// â”€â”€ Elevation sparkline â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const sparklinePath = computed(() => {
-    const pts = journeyStats.value.elevationPoints;
-    if (pts.length < 2) return { path: '', fill: '', dots: [], width: 300, height: 90 };
-    const W = 300, H = 90, pad = 12;
-    const maxE = Math.max(...pts.map(p => p.elev), 1);
-    const xs = pts.map((_, i) => pad + (i / (pts.length - 1)) * (W - pad * 2));
-    const ys = pts.map(p => H - pad - ((p.elev / maxE) * (H - pad * 2)));
-    let d = `M ${xs[0]} ${ys[0]}`;
-    for (let i = 1; i < pts.length; i++) {
-        const cpx = (xs[i - 1] + xs[i]) / 2;
-        d += ` C ${cpx} ${ys[i-1]}, ${cpx} ${ys[i]}, ${xs[i]} ${ys[i]}`;
-    }
-    const fill = d + ` L ${xs[xs.length-1]} ${H} L ${xs[0]} ${H} Z`;
-    const dots = pts.map((p, i) => ({ x: xs[i], y: ys[i], isCurrent: p.isCurrent, city: p.city, elev: p.elev }));
-    return { path: d, fill, dots, width: W, height: H };
+  let d = `M ${xs[0].toFixed(1)} ${ys[0].toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const cpx = ((xs[i - 1] + xs[i]) / 2).toFixed(1);
+    d += ` C ${cpx} ${ys[i - 1].toFixed(1)}, ${cpx} ${ys[i].toFixed(1)}, ${xs[i].toFixed(1)} ${ys[i].toFixed(1)}`;
+  }
+  const fill = `${d} L ${xs[xs.length - 1].toFixed(1)} ${H} L ${xs[0].toFixed(1)} ${H} Z`;
+  const dots = pts.map((p, i) => ({
+    key: `${p.order}-${p.city}-${i}`,
+    x: xs[i],
+    y: ys[i],
+    isCurrent: p.isCurrent,
+    city: p.city,
+    elev: Number(p.elev) || 0
+  }));
+  return { path: d, fill, dots, width: W, height: H };
 });
+
+const hasCollapsibleContent = computed(
+  () =>
+    hasElevationProfile.value ||
+    stats.value.seriesTotalKm > 0 ||
+    (stats.value.countries && stats.value.countries.length > 0)
+);
 </script>
 
 <template>
-    <div class="stats-card">
-        <div class="stats-card-header">
-            <span class="stats-label">Journey Stats</span>
-            <span v-if="journeyStats.seriesTitle" class="series-badge">{{ journeyStats.seriesTitle }}</span>
-        </div>
-
-        <!-- 3 stat columns -->
-        <div class="stats-row">
-            <div class="stat-col">
-                <svg class="stat-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>
-                </svg>
-                <div class="stat-num">{{ fmtAnimKm(animEpisodeDist) }}<span class="stat-unit">km</span></div>
-                <div class="stat-lbl">Episode</div>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat-col">
-                <svg class="stat-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                </svg>
-                <div class="stat-num">{{ fmtAnimKm(animSeriesDist) }}<span class="stat-unit">km</span></div>
-                <div class="stat-lbl">Series So Far</div>
-            </div>
-            <div class="stat-divider"></div>
-            <div class="stat-col">
-                <svg class="stat-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M8 3l4 8 5-5 5 15H2L8 3z"/>
-                </svg>
-                <div class="stat-num">{{ animElev.toLocaleString() }}<span class="stat-unit">m</span></div>
-                <div class="stat-lbl">Highest Point</div>
-            </div>
-        </div>
-
-        <!-- Episode progress -->
-        <div v-if="journeyStats.totalEpisodes > 0" class="progress-wrap">
-            <div class="progress-meta">
-                <span>Ep {{ journeyStats.currentOrder }} of {{ journeyStats.totalEpisodes }}</span>
-                <span class="progress-pct">{{ journeyStats.progressPct }}% complete</span>
-            </div>
-            <div class="progress-track">
-                <div class="progress-fill" :style="{ width: journeyStats.progressPct + '%' }"></div>
-            </div>
-        </div>
-
-        <!-- Expandable toggle -->
-        <button class="insights-toggle" @click="toggleInsights">
-            <span>Journey Insights</span>
-            <svg :style="{ transform: insightsOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.25s' }"
-                width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="6 9 12 15 18 9"/>
-            </svg>
-        </button>
-
-        <!-- Expandable panel -->
-        <div class="insights-panel" :class="{ open: insightsOpen }">
-            <div class="insights-inner">
-
-                <!-- Elevation sparkline -->
-                <div class="insight-block" v-if="journeyStats.elevationPoints.length >= 2">
-                    <div class="insight-label">Elevation Profile</div>
-                    <div class="sparkline-wrap">
-                        <svg :viewBox="`0 0 ${sparklinePath.width} ${sparklinePath.height}`"
-                            width="100%" :height="sparklinePath.height" preserveAspectRatio="none">
-                            <defs>
-                                <linearGradient id="elevGrad" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.15"/>
-                                    <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
-                                </linearGradient>
-                            </defs>
-                            <path :d="sparklinePath.fill" fill="url(#elevGrad)"/>
-                            <path :d="sparklinePath.path" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                            <g v-for="dot in sparklinePath.dots" :key="dot.city + dot.x">
-                                <circle :cx="dot.x" :cy="dot.y" r="3.5"
-                                    :fill="dot.isCurrent ? '#3b82f6' : '#fff'"
-                                    :stroke="dot.isCurrent ? '#3b82f6' : '#cbd5e1'"
-                                    stroke-width="1.5"/>
-                                <circle v-if="dot.isCurrent" :cx="dot.x" :cy="dot.y" r="6.5"
-                                    fill="none" stroke="#3b82f6" stroke-width="1" stroke-opacity="0.35"/>
-                            </g>
-                        </svg>
-                        <div v-if="journeyStats.highestElev" class="elev-peak-label">
-                            Peak {{ journeyStats.highestElev.toLocaleString() }} m
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Route distance progress -->
-                <div class="insight-block">
-                    <div class="insight-label">{{ journeyStats.seriesTitle }} â€” Route</div>
-                    <div class="dist-progress-meta">
-                        <span class="dist-done">{{ fmtKm(journeyStats.seriesSoFar) }}</span>
-                        <span class="dist-total">of {{ fmtKm(journeyStats.totalSeriesDist) }}</span>
-                    </div>
-                    <div class="progress-track thick">
-                        <div class="progress-fill" :style="{ width: journeyStats.distancePct + '%' }"></div>
-                    </div>
-                    <div class="dist-pct-label">{{ journeyStats.distancePct }}% of total route covered</div>
-                </div>
-
-                <!-- Countries -->
-                <div class="insight-block" v-if="journeyStats.countries.length">
-                    <div class="insight-label">Countries Covered</div>
-                    <div class="country-badges">
-                        <span v-for="c in journeyStats.countries" :key="c" class="country-badge">
-                       {{ getFlag(c) }} {{c}}
-                        </span>
-                    </div>
-                </div>
-
-            </div>
-        </div>
+  <section v-if="hasStats" class="stats-card" aria-label="Ride statistics">
+    <div class="stats-header">
+      <span class="stats-heading">Ride Stats</span>
+      <span v-if="seriesTitle" class="series-pill">{{ seriesTitle }}</span>
     </div>
+
+    <div class="stats-grid">
+      <div v-if="stats.episodeKm > 0 || stats.seriesCount > 0" class="stat-cell">
+        <span class="stat-value">{{ fmtKm(stats.episodeKm) }}</span>
+        <span class="stat-label">Episode Distance</span>
+      </div>
+
+      <div v-if="stats.seriesCount > 0" class="stat-cell bordered">
+        <span class="stat-value">{{ fmtKm(stats.seriesSoFarKm) }}</span>
+        <span class="stat-label">Series So Far</span>
+      </div>
+
+      <div
+        v-if="stats.maxElevation > 0 || stats.seriesCount > 0"
+        class="stat-cell"
+        :class="{ bordered: stats.episodeKm > 0 || stats.seriesCount > 0 }"
+      >
+        <span class="stat-value">{{ fmtElev(stats.maxElevation) }}</span>
+        <span class="stat-label">Highest Point</span>
+      </div>
+    </div>
+
+    <!-- Episode progress bar -->
+    <div v-if="stats.seriesCount > 0 && stats.episodeOrder > 0" class="ep-progress">
+      <div class="ep-progress-meta">
+        <span>Episode {{ stats.episodeOrder }} of {{ stats.seriesCount }}</span>
+        <strong>{{ stats.progressPct }}%</strong>
+      </div>
+      <div
+        class="progress-track"
+        role="progressbar"
+        :aria-valuenow="stats.progressPct"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div class="progress-fill" :style="{ width: stats.progressPct + '%' }"></div>
+      </div>
+    </div>
+
+    <!-- Collapsible Series Elevation & Progress -->
+    <template v-if="hasCollapsibleContent">
+      <button
+        type="button"
+        class="insights-toggle"
+        :aria-expanded="insightsOpen"
+        @click="insightsOpen = !insightsOpen"
+      >
+        <span>Series Elevation &amp; Progress</span>
+        <svg
+          class="toggle-chevron"
+          :class="{ open: insightsOpen }"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      <div v-if="insightsOpen" class="insights-body">
+        <div v-if="hasElevationProfile" class="insight-section">
+          <div class="insight-header">
+            <span class="insight-label">Elevation Profile</span>
+            <span v-if="stats.maxElevation > 0" class="peak-badge">
+              Peak {{ fmtElev(stats.maxElevation) }}
+            </span>
+          </div>
+          <div class="sparkline-box">
+            <div class="sparkline-canvas" :style="{ height: sparkline.height + 'px' }">
+              <svg
+                class="sparkline-svg"
+                :viewBox="`0 0 ${sparkline.width} ${sparkline.height}`"
+                width="100%"
+                :height="sparkline.height"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Series elevation profile chart"
+              >
+                <defs>
+                  <linearGradient id="vwElevGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#0284c7" stop-opacity="0.18" />
+                    <stop offset="100%" stop-color="#0284c7" stop-opacity="0.01" />
+                  </linearGradient>
+                </defs>
+                <path :d="sparkline.fill" fill="url(#vwElevGrad)" />
+                <path
+                  :d="sparkline.path"
+                  fill="none"
+                  stroke="#0284c7"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  vector-effect="non-scaling-stroke"
+                />
+              </svg>
+              <span
+                v-for="dot in sparkline.dots"
+                :key="dot.key"
+                class="sparkline-dot"
+                :class="{ current: dot.isCurrent }"
+                :style="{
+                  left: (dot.x / sparkline.width) * 100 + '%',
+                  top: (dot.y / sparkline.height) * 100 + '%'
+                }"
+                :title="dot.city || dot.elev ? `${dot.city}${dot.elev ? ` (${dot.elev} m)` : ''}` : undefined"
+              ></span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="stats.seriesTotalKm > 0" class="insight-section">
+          <div class="insight-header">
+            <span class="insight-label">{{ seriesTitle || 'Series' }} Distance</span>
+            <span class="dist-summary">
+              <strong>{{ fmtKm(stats.seriesSoFarKm) }}</strong> of {{ fmtKm(stats.seriesTotalKm) }}
+            </span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" :style="{ width: distancePct + '%' }"></div>
+          </div>
+          <span class="insight-caption">{{ distancePct }}% of total series distance covered</span>
+        </div>
+
+        <div v-if="stats.countries.length" class="insight-section">
+          <span class="insight-label">Countries Covered</span>
+          <div class="country-chips">
+            <span v-for="c in stats.countries" :key="c" class="country-chip">
+              <span aria-hidden="true">{{ getFlag(c) }}</span>
+              <span>{{ c }}</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
 </template>
 
 <style scoped>
-.stats-card { margin: 0 14px 10px; background: #f8fafc; border: 1px solid #e8edf2; border-radius: 16px; overflow: hidden; }
-.stats-card-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 0; }
-.stats-label { font-size: 0.67rem; font-weight: 800; color: #64748b; letter-spacing: 0.6px; text-transform: uppercase; }
-.series-badge { font-size: 0.58rem; font-weight: 700; color: #3b82f6; background: #eff6ff; padding: 3px 9px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.4px; }
+.stats-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+}
 
-.stats-row { display: flex; align-items: stretch; padding: 10px 16px 14px; }
-.stat-col { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; }
-.stat-divider { width: 1px; background: #e2e8f0; margin: 6px 0; }
-.stat-icon { color: #b0bec8; margin-bottom: 6px; flex-shrink: 0; }
-.stat-num { font-size: 1.25rem; font-weight: 900; color: #0f172a; line-height: 1; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
-.stat-unit { font-size: 0.62rem; font-weight: 700; color: #94a3b8; margin-left: 2px; }
-.stat-lbl { font-size: 0.58rem; font-weight: 600; color: #94a3b8; margin-top: 5px; white-space: nowrap; }
+.stats-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 18px 0;
+}
 
-.progress-wrap { padding: 0 16px 14px; }
-.progress-meta { display: flex; justify-content: space-between; font-size: 0.63rem; font-weight: 600; color: #94a3b8; margin-bottom: 6px; }
-.progress-pct { color: #3b82f6; font-weight: 800; }
-.progress-track { height: 5px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
-.progress-track.thick { height: 7px; }
-.progress-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #06b6d4); border-radius: 99px; transition: width 0.9s cubic-bezier(0.4, 0, 0.2, 1); }
+.stats-heading {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
 
-.insights-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 11px 16px; border: none; border-top: 1px solid #e8edf2; background: #f1f5f9; cursor: pointer; font-size: 0.73rem; font-weight: 700; color: #64748b; transition: background 0.15s; }
-.insights-toggle:hover { background: #e8edf2; }
-.insights-toggle svg { color: #94a3b8; }
+.series-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+}
 
-.insights-panel { max-height: 0; overflow: hidden; transition: max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1); }
-.insights-panel.open { max-height: 640px; }
-.insights-inner { padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 18px; }
-.insight-block { display: flex; flex-direction: column; gap: 8px; }
-.insight-label { font-size: 0.59rem; font-weight: 800; color: #94a3b8; letter-spacing: 1px; text-transform: uppercase; }
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  padding: 14px 18px 16px;
+  gap: 12px 0;
+}
 
-.sparkline-wrap { position: relative; background: white; border-radius: 10px; border: 1px solid #e8edf2; padding: 10px 8px 6px; }
-.elev-peak-label { position: absolute; top: 8px; right: 10px; font-size: 0.62rem; font-weight: 700; color: #3b82f6; }
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding-inline: 10px;
+}
 
-.dist-progress-meta { display: flex; align-items: baseline; gap: 5px; }
-.dist-done { font-size: 1.05rem; font-weight: 900; color: #0f172a; }
-.dist-total { font-size: 0.72rem; font-weight: 600; color: #94a3b8; }
-.dist-pct-label { font-size: 0.62rem; font-weight: 600; color: #94a3b8; margin-top: 4px; }
+.stat-cell.bordered {
+  border-left: 1px solid var(--border);
+}
 
-.country-badges { display: flex; flex-wrap: wrap; gap: 7px; }
-.country-badge { font-size: 0.75rem; font-weight: 700; color: #0f172a; background: white; border: 1px solid #e2e8f0; padding: 5px 12px; border-radius: 99px; }
+.stat-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.stat-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+
+.ep-progress {
+  padding: 0 18px 16px;
+}
+
+.ep-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+
+.ep-progress-meta strong {
+  color: var(--accent-hover);
+  font-weight: 700;
+}
+
+.progress-track {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width 0.35s var(--ease);
+}
+
+.insights-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 18px;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.insights-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.toggle-chevron {
+  color: var(--ink-muted);
+  transition: transform 0.2s var(--ease);
+}
+
+.toggle-chevron.open {
+  transform: rotate(180deg);
+}
+
+.insights-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.insight-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insight-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.insight-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+.peak-badge {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--accent-hover);
+}
+
+.sparkline-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 10px 4px;
+}
+
+.sparkline-canvas {
+  position: relative;
+  width: 100%;
+}
+
+.sparkline-svg {
+  display: block;
+  width: 100%;
+}
+
+.sparkline-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.6px solid #cbd5e1;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+}
+
+.sparkline-dot.current {
+  width: 9px;
+  height: 9px;
+  background: #0284c7;
+  border-color: #0284c7;
+}
+
+.dist-summary {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.dist-summary strong {
+  color: var(--ink);
+}
+
+.insight-caption {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.country-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.country-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 480px) {
+  .stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  }
+
+  .stat-value {
+    font-size: 1.08rem;
+  }
+}
 </style>
