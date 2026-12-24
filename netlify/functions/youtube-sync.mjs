@@ -167,22 +167,32 @@ const resolvePlaylistInfo = async (target, apiKey) => {
   };
 };
 
-const fetchPlaylistVideos = async (playlistId, maxVideos, apiKey) => {
-  const limit = Math.min(Math.max(Number(maxVideos) || 25, 1), 60);
+const fetchPlaylistVideos = async (playlistId, maxVideos, apiKey, startPageToken = '') => {
+  const requested = String(maxVideos || '').trim().toLowerCase();
+  const limit = requested === 'all'
+    ? 200
+    : Math.min(Math.max(Number(maxVideos) || 25, 1), 200);
+  const singlePageMode = limit <= 50;
   const rawItems = [];
-  let pageToken = '';
+  let pageToken = String(startPageToken || '').trim();
+  let totalResults = 0;
 
   while (rawItems.length < limit) {
+    const reqSize = singlePageMode ? limit : 50;
     const page = await ytFetch(
       'playlistItems',
       {
         part: 'snippet,contentDetails',
         playlistId,
-        maxResults: Math.min(50, limit - rawItems.length),
+        maxResults: reqSize,
         pageToken
       },
       apiKey
     );
+
+    if (typeof page.pageInfo?.totalResults === 'number') {
+      totalResults = page.pageInfo.totalResults;
+    }
 
     const items = page.items || [];
     for (const item of items) {
@@ -201,6 +211,10 @@ const fetchPlaylistVideos = async (playlistId, maxVideos, apiKey) => {
 
     pageToken = page.nextPageToken || '';
     if (!pageToken || items.length === 0) break;
+
+    // For <= 50 requests, stop after one API page that yielded usable items so nextPageToken
+    // stays aligned with YouTube's exact page boundary (zero skipped or duplicated videos).
+    if (singlePageMode && rawItems.length > 0) break;
   }
 
   // Enrich with duration from videos endpoint (chunks of 50)
@@ -213,10 +227,15 @@ const fetchPlaylistVideos = async (playlistId, maxVideos, apiKey) => {
     }
   }
 
-  return rawItems.map((v) => ({
-    ...v,
-    duration_min: durationMap[v.youtube_id] || 0
-  }));
+  return {
+    videos: rawItems.map((v) => ({
+      ...v,
+      duration_min: durationMap[v.youtube_id] || 0
+    })),
+    nextPageToken: pageToken,
+    hasMore: Boolean(pageToken),
+    totalResults
+  };
 };
 
 const cleanPlace = (raw) => {
@@ -432,9 +451,15 @@ export default async (req) => {
 
   try {
     const playlistInfo = await resolvePlaylistInfo(target, ytKey);
-    const videos = await fetchPlaylistVideos(playlistInfo.playlistId, body?.maxVideos || 25, ytKey);
+    const startToken = String(body?.pageToken || '').trim();
+    const {
+      videos,
+      nextPageToken,
+      hasMore,
+      totalResults
+    } = await fetchPlaylistVideos(playlistInfo.playlistId, body?.maxVideos || 25, ytKey, startToken);
 
-    if (!videos.length) {
+    if (!videos.length && !startToken) {
       return Response.json({ ok: false, error: 'No public videos found in that playlist/channel.' }, { status: 404 });
     }
 
@@ -442,16 +467,20 @@ export default async (req) => {
     let extractedByIndex = null;
     let extractionMode = 'smart-parser';
 
-    if (geminiKey) {
+    if (geminiKey && videos.length > 0) {
       try {
-        const aiItems = await extractWithGemini(videos, geminiKey);
         extractedByIndex = new Map();
-        aiItems.forEach((item, idx) => {
-          const key = typeof item?.i === 'number' ? item.i : idx;
-          extractedByIndex.set(key, item);
-        });
+        for (let offset = 0; offset < videos.length; offset += 50) {
+          const slice = videos.slice(offset, offset + 50);
+          const aiItems = await extractWithGemini(slice, geminiKey);
+          aiItems.forEach((item, idx) => {
+            const localKey = typeof item?.i === 'number' ? item.i : idx;
+            extractedByIndex.set(offset + localKey, item);
+          });
+        }
         extractionMode = 'gemini-ai';
       } catch (err) {
+        extractedByIndex = null;
         console.warn('Gemini extraction failed, falling back to smart parser:', err?.message);
       }
     }
@@ -584,6 +613,9 @@ export default async (req) => {
       seriesId: defaultSeriesId,
       extractionMode,
       total: drafts.length,
+      totalResults,
+      nextPageToken,
+      hasMore,
       geocodedCount,
       videos: drafts
     });

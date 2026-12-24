@@ -16,7 +16,10 @@ import {
   computeRideStats,
   hasMeaningfulStats,
   parseUrlState,
-  buildUrlSearch
+  buildUrlSearch,
+  formatTimestamp,
+  computeProgressPct,
+  shouldSaveProgress
 } from '../src/utils/videoFilters.js';
 
 import adminAuthHandler, {
@@ -792,3 +795,143 @@ describe('R2 regression checks (auth & videoFilters edge cases)', () => {
     );
   });
 });
+
+describe('Playback progress and YouTube Sync pagination', () => {
+  let savedEnv;
+  let originalFetch;
+
+  beforeEach(() => {
+    savedEnv = snapshotEnv();
+    originalFetch = globalThis.fetch;
+    process.env.ADMIN_PASSWORD = 'sync-secret';
+    process.env.YOUTUBE_API_KEY = 'yt-test-key';
+    delete process.env.GEMINI_API_KEY;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    restoreEnv(savedEnv);
+  });
+
+  it('formats timestamps, computes progress percentage, and applies save thresholds', () => {
+    assert.equal(formatTimestamp(0), '0:00');
+    assert.equal(formatTimestamp(65), '1:05');
+    assert.equal(formatTimestamp(754), '12:34');
+    assert.equal(formatTimestamp(3661), '1:01:01');
+    assert.equal(formatTimestamp(-10), '0:00');
+
+    assert.equal(computeProgressPct(0, 600), 0);
+    assert.equal(computeProgressPct(150, 600), 25);
+    assert.equal(computeProgressPct(650, 600), 100);
+    assert.equal(computeProgressPct(120, 0), 0);
+
+    assert.equal(shouldSaveProgress(3, 600), false);
+    assert.equal(shouldSaveProgress(5, 600), true);
+    assert.equal(shouldSaveProgress(575, 600), false); // >= 95%
+    assert.equal(shouldSaveProgress(586, 600), false); // last 15s
+    assert.equal(shouldSaveProgress(30, 0), true); // unknown duration fallback
+  });
+
+  it('returns nextPageToken/hasMore/totalResults without skipping unread page items on deleted videos', async () => {
+    const token = signAdminToken(process.env.ADMIN_PASSWORD);
+    const seenTokens = [];
+
+    globalThis.fetch = async (urlLike) => {
+      const url = new URL(String(urlLike));
+      if (url.pathname.includes('/youtube/v3/playlists')) {
+        return Response.json({
+          items: [{ id: 'PL_PAGINATE_1234', snippet: { title: 'Long Tour', channelTitle: 'Moto Co' } }]
+        });
+      }
+      if (url.pathname.includes('/youtube/v3/playlistItems')) {
+        const pt = url.searchParams.get('pageToken') || '';
+        seenTokens.push(pt);
+        if (pt === '') {
+          return Response.json({
+            pageInfo: { totalResults: 102 },
+            nextPageToken: 'PAGE_2_TOKEN',
+            items: [
+              {
+                snippet: { title: 'Ep 1', description: '', position: 0, resourceId: { videoId: 'v1' } },
+                contentDetails: { videoId: 'v1', videoPublishedAt: '2026-01-01T00:00:00Z' }
+              },
+              {
+                snippet: { title: 'Deleted video', description: '', position: 1, resourceId: { videoId: 'del1' } },
+                contentDetails: { videoId: 'del1' }
+              }
+            ]
+          });
+        }
+        if (pt === 'PAGE_2_TOKEN') {
+          return Response.json({
+            pageInfo: { totalResults: 102 },
+            items: [
+              {
+                snippet: { title: 'Ep 51', description: '', position: 50, resourceId: { videoId: 'v51' } },
+                contentDetails: { videoId: 'v51', videoPublishedAt: '2026-02-01T00:00:00Z' }
+              }
+            ]
+          });
+        }
+      }
+      if (url.pathname.includes('/youtube/v3/videos')) {
+        const ids = (url.searchParams.get('id') || '').split(',').filter(Boolean);
+        return Response.json({
+          items: ids.map((id) => ({ id, contentDetails: { duration: 'PT10M0S' } }))
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    // Batch 1 (maxVideos: 50) stops cleanly at page boundary despite a deleted video inside page 1
+    const res1 = await youtubeSyncHandler(
+      makeJsonReq(
+        'https://example.test/api/youtube-sync',
+        { url: 'PL_PAGINATE_1234', maxVideos: 50 },
+        { Authorization: `Bearer ${token}` }
+      )
+    );
+    assert.equal(res1.status, 200);
+    const data1 = await res1.json();
+    assert.equal(data1.videos.length, 1);
+    assert.equal(data1.videos[0].youtube_id, 'v1');
+    assert.equal(data1.videos[0].series_info.order, 1);
+    assert.equal(data1.nextPageToken, 'PAGE_2_TOKEN');
+    assert.equal(data1.hasMore, true);
+    assert.equal(data1.totalResults, 102);
+
+    // Batch 2 resumes directly from PAGE_2_TOKEN and keeps exact playlistPosition (51)
+    const res2 = await youtubeSyncHandler(
+      makeJsonReq(
+        'https://example.test/api/youtube-sync',
+        { url: 'PL_PAGINATE_1234', maxVideos: 50, pageToken: data1.nextPageToken },
+        { Authorization: `Bearer ${token}` }
+      )
+    );
+    assert.equal(res2.status, 200);
+    const data2 = await res2.json();
+    assert.equal(data2.videos.length, 1);
+    assert.equal(data2.videos[0].youtube_id, 'v51');
+    assert.equal(data2.videos[0].series_info.order, 51);
+    assert.equal(data2.hasMore, false);
+    assert.equal(data2.nextPageToken, '');
+    assert.deepEqual(seenTokens, ['', 'PAGE_2_TOKEN']);
+
+    // maxVideos: 'all' fetches both pages automatically in one call
+    const resAll = await youtubeSyncHandler(
+      makeJsonReq(
+        'https://example.test/api/youtube-sync',
+        { url: 'PL_PAGINATE_1234', maxVideos: 'all' },
+        { Authorization: `Bearer ${token}` }
+      )
+    );
+    assert.equal(resAll.status, 200);
+    const dataAll = await resAll.json();
+    assert.deepEqual(
+      dataAll.videos.map((v) => v.youtube_id),
+      ['v1', 'v51']
+    );
+    assert.equal(dataAll.hasMore, false);
+  });
+});
+

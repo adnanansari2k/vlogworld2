@@ -520,3 +520,33 @@ export function buildUrlSearch(state = {}) {
   const out = params.toString();
   return out ? `?${out}` : '';
 }
+
+export function formatTimestamp(totalSeconds) {
+  const sec = Math.floor(Number(totalSeconds));
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  if (h > 0) return `${h}:${pad2(m)}:${pad2(s)}`;
+  return `${m}:${pad2(s)}`;
+}
+
+export function computeProgressPct(seconds, duration) {
+  const sec = Number(seconds);
+  const dur = Number(duration);
+  if (!Number.isFinite(sec) || sec <= 0 || !Number.isFinite(dur) || dur <= 0) return 0;
+  return Math.min(100, Math.max(0, Math.round((sec / dur) * 100)));
+}
+
+export function shouldSaveProgress(seconds, duration) {
+  const sec = Number(seconds);
+  const dur = Number(duration);
+  if (!Number.isFinite(sec) || sec < 5) return false;
+  if (Number.isFinite(dur) && dur > 0) {
+    if (sec / dur >= 0.95) return false;
+    if (dur > 60 && dur - sec <= 15) return false;
+  }
+  return true;
+}
+

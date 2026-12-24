@@ -9,12 +9,15 @@ import {
   matchesExpFilters,
   sortVideos,
   parseUrlState,
-  buildUrlSearch
+  buildUrlSearch,
+  computeProgressPct,
+  shouldSaveProgress
 } from '../utils/videoFilters';
 
 const PAGE_SIZE = 24;
 const ADMIN_TOKEN_KEY = 'vw_admin_token';
 const HISTORY_KEY = 'vlog_history';
+const PROGRESS_KEY = 'vlog_progress';
 const ADMIN_AUTH_URL = '/api/admin-auth';
 
 const TAB_TO_FILTER = {
@@ -81,6 +84,7 @@ export const store = reactive({
   userId: null,
   userWatched: {},
   userBookmarks: {},
+  playbackProgress: {},
   localHistoryIds: [],
   isAdminAuthed: false,
   adminToken: '',
@@ -96,6 +100,7 @@ let isListeningVlogs = false;
 let unsubscribeVlogs = null;
 let unsubscribeUser = null;
 let offlineTimer = null;
+let progressSyncTimer = null;
 let pendingVideoId = '';
 let explicitSortInSeries = false;
 let sortOverriddenInHistory = false;
@@ -310,6 +315,30 @@ const attachUserListener = (uid) => {
         const data = snap.data();
         store.userWatched = data.watched || {};
         store.userBookmarks = data.bookmarks || {};
+        if (data.progress && typeof data.progress === 'object') {
+          const merged = { ...(store.playbackProgress || {}) };
+          let changed = false;
+          Object.entries(data.progress).forEach(([vidKey, entry]) => {
+            if (!entry || typeof entry !== 'object') return;
+            const localEntry = merged[vidKey];
+            const remoteTs = Number(entry.updatedAt) || 0;
+            const localTs = Number(localEntry?.updatedAt) || 0;
+            if (!localEntry || remoteTs > localTs) {
+              merged[vidKey] = {
+                seconds: Number(entry.seconds) || 0,
+                duration: Number(entry.duration) || 0,
+                updatedAt: remoteTs
+              };
+              changed = true;
+            }
+          });
+          if (changed) {
+            store.playbackProgress = merged;
+            if (hasBrowser) {
+              safeStorageSet(window.localStorage, PROGRESS_KEY, JSON.stringify(merged));
+            }
+          }
+        }
       }
     },
     () => {
@@ -817,6 +846,100 @@ export const actions = {
     }
   },
 
+  getPlaybackProgress(video) {
+    const key = getVideoKey(video);
+    if (!key) return null;
+    const entry = store.playbackProgress?.[key];
+    if (!entry || typeof entry !== 'object') return null;
+    const seconds = Number(entry.seconds) || 0;
+    const duration = Number(entry.duration) || 0;
+    if (!shouldSaveProgress(seconds, duration)) return null;
+    return {
+      seconds: Math.floor(seconds),
+      duration: Math.floor(duration),
+      updatedAt: Number(entry.updatedAt) || 0,
+      pct: computeProgressPct(seconds, duration)
+    };
+  },
+
+  savePlaybackProgress(video, seconds, duration, { immediateSync = false } = {}) {
+    const key = getVideoKey(video);
+    if (!key) return;
+    const sec = Math.floor(Number(seconds) || 0);
+    const dur = Math.floor(Number(duration) || 0);
+
+    // Clear saved timestamp once the video is essentially finished (>= 95% / last 15s)
+    if (dur > 0 && (sec / dur >= 0.95 || (dur > 60 && dur - sec <= 15))) {
+      actions.clearPlaybackProgress(video, { immediateSync });
+      return;
+    }
+
+    if (!shouldSaveProgress(sec, dur)) return;
+
+    const next = {
+      ...(store.playbackProgress || {}),
+      [key]: { seconds: sec, duration: dur, updatedAt: Date.now() }
+    };
+    store.playbackProgress = next;
+
+    if (hasBrowser) {
+      safeStorageSet(window.localStorage, PROGRESS_KEY, JSON.stringify(next));
+    }
+
+    const pushCloud = () => {
+      if (!store.userId) return;
+      setDoc(
+        doc(db, 'users', store.userId),
+        { progress: store.playbackProgress },
+        { mergeFields: ['progress'] }
+      ).catch(() => {
+        // Non-fatal: localStorage still retains progress
+      });
+    };
+
+    if (immediateSync) {
+      if (progressSyncTimer) {
+        clearTimeout(progressSyncTimer);
+        progressSyncTimer = null;
+      }
+      pushCloud();
+    } else if (!progressSyncTimer) {
+      progressSyncTimer = setTimeout(() => {
+        progressSyncTimer = null;
+        pushCloud();
+      }, 10000);
+    }
+  },
+
+  clearPlaybackProgress(video, { immediateSync = true } = {}) {
+    const key = getVideoKey(video);
+    if (!key) return;
+    const current = store.playbackProgress || {};
+    if (!current[key]) return;
+
+    const next = { ...current };
+    delete next[key];
+    store.playbackProgress = next;
+
+    if (hasBrowser) {
+      safeStorageSet(window.localStorage, PROGRESS_KEY, JSON.stringify(next));
+    }
+
+    if (immediateSync && store.userId) {
+      if (progressSyncTimer) {
+        clearTimeout(progressSyncTimer);
+        progressSyncTimer = null;
+      }
+      setDoc(
+        doc(db, 'users', store.userId),
+        { progress: store.playbackProgress },
+        { mergeFields: ['progress'] }
+      ).catch(() => {
+        // Non-fatal
+      });
+    }
+  },
+
   async updateVideo(id, payload) {
     if (!id) throw new Error('Video document ID is required.');
     await updateDoc(doc(db, 'vlogs', String(id)), payload);
@@ -953,6 +1076,18 @@ const init = () => {
         if (Array.isArray(parsed)) store.localHistoryIds = parsed.filter(Boolean);
       } catch {
         store.localHistoryIds = [];
+      }
+    }
+
+    const savedProgress = safeStorageGet(window.localStorage, PROGRESS_KEY);
+    if (savedProgress) {
+      try {
+        const parsed = JSON.parse(savedProgress);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          store.playbackProgress = parsed;
+        }
+      } catch {
+        store.playbackProgress = {};
       }
     }
 

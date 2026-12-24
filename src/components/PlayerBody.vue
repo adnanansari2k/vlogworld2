@@ -1,12 +1,14 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { store, actions } from '../stores/vlogStore';
 import {
   formatDuration,
   formatDateShort,
+  formatTimestamp,
   normalizeWeatherTag,
   normalizeLandscapeTag
 } from '../utils/videoFilters';
+import { loadYouTubeIframeApi } from '../utils/youtubeApi';
 import { useCountry } from '../assets/useCountry';
 import PlayerStatsCard from './PlayerStatsCard.vue';
 
@@ -21,10 +23,200 @@ const emit = defineEmits(['edit', 'delete']);
 const { getFlag } = useCountry();
 
 const v = computed(() => props.video || store.currentVideo);
+const videoKey = computed(() => String(v.value?.youtube_id || v.value?.id || ''));
+
+// Frozen per video so polling savePlaybackProgress never reloads the iframe
+const iframeRef = ref(null);
+const initialStartSeconds = ref(0);
+const resumedFromSeconds = ref(0);
+const playerVersion = ref(0);
+
+let activeTrackedVideo = null;
+let ytPlayer = null;
+let pollTimer = null;
+let playerDestroyed = false;
+
+const captureAndSaveProgress = ({ immediateSync = false } = {}) => {
+  if (!ytPlayer || !activeTrackedVideo) return;
+  try {
+    const cur = typeof ytPlayer.getCurrentTime === 'function' ? ytPlayer.getCurrentTime() : 0;
+    const dur = typeof ytPlayer.getDuration === 'function' ? ytPlayer.getDuration() : 0;
+    if (Number.isFinite(cur) && cur > 0) {
+      actions.savePlaybackProgress(activeTrackedVideo, cur, dur, { immediateSync });
+    }
+  } catch {
+    // Player may already be torn down
+  }
+};
+
+const stopPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+};
+
+const startPolling = () => {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    captureAndSaveProgress({ immediateSync: false });
+  }, 2000);
+};
+
+const teardownPlayer = ({ saveFirst = true } = {}) => {
+  stopPolling();
+  if (saveFirst) captureAndSaveProgress({ immediateSync: true });
+  playerDestroyed = true;
+  if (ytPlayer) {
+    try {
+      if (typeof ytPlayer.destroy === 'function') ytPlayer.destroy();
+    } catch {
+      // Ignore destroy errors
+    }
+    ytPlayer = null;
+  }
+};
+
+const attachPlayer = async () => {
+  const targetVideo = v.value;
+  if (!targetVideo?.youtube_id || !iframeRef.value) return;
+
+  activeTrackedVideo = targetVideo;
+  playerDestroyed = false;
+  const expectedId = String(targetVideo.youtube_id);
+
+  try {
+    const YT = await loadYouTubeIframeApi();
+    if (playerDestroyed || !iframeRef.value || String(v.value?.youtube_id || '') !== expectedId) {
+      return;
+    }
+
+    ytPlayer = new YT.Player(iframeRef.value, {
+      events: {
+        onReady: (e) => {
+          if (playerDestroyed) return;
+          ytPlayer = e.target;
+          // In case YouTube ignored start param on some browsers, seek once if needed
+          if (initialStartSeconds.value >= 5) {
+            try {
+              const cur = typeof e.target.getCurrentTime === 'function' ? e.target.getCurrentTime() : 0;
+              if (cur < Math.max(0, initialStartSeconds.value - 3)) {
+                e.target.seekTo(initialStartSeconds.value, true);
+              }
+            } catch {
+              // Ignore seek errors
+            }
+          }
+        },
+        onStateChange: (e) => {
+          if (playerDestroyed || !window.YT?.PlayerState) return;
+          const PS = window.YT.PlayerState;
+          if (e.data === PS.PLAYING) {
+            startPolling();
+          } else if (e.data === PS.PAUSED || e.data === PS.BUFFERING) {
+            stopPolling();
+            if (e.data === PS.PAUSED) {
+              captureAndSaveProgress({ immediateSync: true });
+            }
+          } else if (e.data === PS.ENDED) {
+            stopPolling();
+            if (activeTrackedVideo) {
+              actions.clearPlaybackProgress(activeTrackedVideo, { immediateSync: true });
+            }
+            resumedFromSeconds.value = 0;
+          }
+        }
+      }
+    });
+  } catch {
+    // Graceful fallback: plain iframe still plays and respects start=<seconds>
+  }
+};
+
+const prepareVideoPlayback = (videoObj, { preserveResume = true } = {}) => {
+  const saved = preserveResume && videoObj ? actions.getPlaybackProgress(videoObj) : null;
+  const startSec = saved?.seconds >= 5 ? saved.seconds : 0;
+  initialStartSeconds.value = startSec;
+  resumedFromSeconds.value = startSec;
+  playerVersion.value += 1;
+};
+
+const startOverFromBeginning = () => {
+  if (!v.value) return;
+  actions.clearPlaybackProgress(v.value, { immediateSync: true });
+  resumedFromSeconds.value = 0;
+  initialStartSeconds.value = 0;
+  if (ytPlayer && typeof ytPlayer.seekTo === 'function') {
+    try {
+      ytPlayer.seekTo(0, true);
+      if (typeof ytPlayer.playVideo === 'function') ytPlayer.playVideo();
+      return;
+    } catch {
+      // Fallback: reload iframe at 0s
+    }
+  }
+  teardownPlayer({ saveFirst: false });
+  prepareVideoPlayback(v.value, { preserveResume: false });
+  nextTick(attachPlayer);
+};
+
 const embedUrl = computed(() => {
   const id = encodeURIComponent(String(v.value?.youtube_id || '').trim());
   if (!id) return '';
-  return `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&modestbranding=1`;
+  const params = new URLSearchParams({
+    autoplay: '1',
+    rel: '0',
+    modestbranding: '1',
+    enablejsapi: '1'
+  });
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    params.set('origin', window.location.origin);
+  }
+  if (initialStartSeconds.value >= 5) {
+    params.set('start', String(Math.floor(initialStartSeconds.value)));
+  }
+  return `https://www.youtube-nocookie.com/embed/${id}?${params.toString()}`;
+});
+
+const resumedLabel = computed(() =>
+  resumedFromSeconds.value >= 5 ? formatTimestamp(resumedFromSeconds.value) : ''
+);
+
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    captureAndSaveProgress({ immediateSync: true });
+  }
+};
+
+const onPageHide = () => {
+  captureAndSaveProgress({ immediateSync: true });
+};
+
+watch(
+  videoKey,
+  (newKey, oldKey) => {
+    if (oldKey) {
+      teardownPlayer({ saveFirst: true });
+    }
+    if (newKey && v.value) {
+      prepareVideoPlayback(v.value);
+      nextTick(attachPlayer);
+    }
+  },
+  { immediate: true }
+);
+
+onMounted(() => {
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('beforeunload', onPageHide);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide);
+  window.removeEventListener('beforeunload', onPageHide);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  teardownPlayer({ saveFirst: true });
 });
 
 const durationText = computed(() => formatDuration(v.value?.duration_min));
@@ -199,6 +391,8 @@ const difficultyBadge = computed(() => {
     <div class="embed-frame">
       <iframe
         v-if="embedUrl"
+        :key="`${videoKey}-${playerVersion}`"
+        ref="iframeRef"
         :src="embedUrl"
         :title="v.title || 'VlogWorld video player'"
         frameborder="0"
@@ -209,6 +403,19 @@ const difficultyBadge = computed(() => {
       <div v-else class="embed-empty">
         <p>Video embed unavailable.</p>
       </div>
+    </div>
+
+    <div v-if="resumedLabel" class="resume-banner">
+      <span class="resume-text">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="1 4 1 10 7 10" />
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+        </svg>
+        Resumed at <strong>{{ resumedLabel }}</strong>
+      </span>
+      <button type="button" class="resume-reset-btn" @click="startOverFromBeginning">
+        Start over
+      </button>
     </div>
 
     <!-- Title & Metadata -->
@@ -433,6 +640,44 @@ const difficultyBadge = computed(() => {
   justify-content: center;
   color: var(--ink-muted);
   font-size: 0.92rem;
+}
+
+.resume-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-border, #bae6fd);
+  background: var(--accent-soft, #f0f9ff);
+  color: var(--accent-hover, #0369a1);
+  font-size: 0.84rem;
+}
+
+.resume-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.resume-reset-btn {
+  border: 1px solid var(--accent-border, #bae6fd);
+  background: var(--bg-surface, #ffffff);
+  color: var(--accent-hover, #0369a1);
+  padding: 4px 11px;
+  border-radius: var(--radius-full);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.resume-reset-btn:hover {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
 }
 
 /* Title & Meta */

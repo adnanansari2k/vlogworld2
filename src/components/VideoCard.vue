@@ -55,6 +55,7 @@ const onThumbLoad = (e) => {
 
 const durationText = computed(() => formatDuration(props.video?.duration_min));
 const watched = computed(() => actions.isWatched(props.video));
+const progressPct = computed(() => actions.getPlaybackProgress(props.video)?.pct || 0);
 const epNumber = computed(() => {
   const n = Number(props.video?.series_info?.order);
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -113,6 +114,15 @@ const onCardClick = (e) => {
       </span>
 
       <span v-if="durationText" class="duration-pill">{{ durationText }}</span>
+
+      <div
+        v-if="progressPct > 0"
+        class="resume-track"
+        :title="`${progressPct}% watched`"
+        aria-hidden="true"
+      >
+        <div class="resume-fill" :style="{ width: progressPct + '%' }"></div>
+      </div>
     </div>
 
     <div class="card-body">
@@ -234,6 +244,22 @@ const onCardClick = (e) => {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+}
+
+.resume-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(24, 24, 27, 0.35);
+}
+
+.resume-fill {
+  height: 100%;
+  background: var(--accent, #0284c7);
+  border-radius: 0 2px 2px 0;
+  transition: width 0.25s var(--ease);
 }
 
 .card-body {

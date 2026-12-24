@@ -193,11 +193,22 @@ const syncForm = reactive({
     url: '',
     seriesId: '',
     creatorName: '',
-    maxVideos: 25
+    maxVideos: 50,
+    skipExisting: true
 });
 const syncState = ref('idle'); // idle | fetching | review | saving | done | error
 const syncError = ref('');
-const syncMeta = reactive({ playlistTitle: '', channelTitle: '', seriesId: '', total: 0 });
+const syncLoadingMore = ref(false);
+const syncFetchStatus = reactive({ loaded: 0, totalResults: 0, page: 0, skippedExisting: 0 });
+const syncMeta = reactive({
+    playlistTitle: '',
+    channelTitle: '',
+    seriesId: '',
+    total: 0,
+    totalResults: 0,
+    nextPageToken: '',
+    hasMore: false
+});
 const syncDrafts = ref([]);
 const expandedDescIds = reactive(new Set());
 const saveProgress = reactive({ current: 0, total: 0, newCount: 0, updatedCount: 0 });
@@ -228,69 +239,160 @@ const savePct = computed(() =>
     saveProgress.total > 0 ? Math.round((saveProgress.current / saveProgress.total) * 100) : 0
 );
 
-const fetchFromYouTube = async () => {
+const mapDraftVideo = (v, idx, fallbackTitle) => ({
+    ...v,
+    title: String(v.title || '').trim(),
+    description: String(v.description || ''),
+    series_info: {
+        order: Number(v.series_info?.order) || idx + 1,
+        name: String(v.series_info?.name || fallbackTitle || syncForm.seriesId || '').trim()
+    },
+    location: {
+        city: String(v.location?.city || ''),
+        country: String(v.location?.country || ''),
+        lat: isFiniteCoord(v.location?.lat, v.location?.lng) ? v.location.lat : null,
+        lng: isFiniteCoord(v.location?.lat, v.location?.lng) ? v.location.lng : null
+    },
+    _include: true
+});
+
+const requestYouTubePage = async (pageToken = '', maxPerCall = 50) => {
+    const res = await fetch('/api/youtube-sync', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${store.adminToken}`
+        },
+        body: JSON.stringify({
+            url: syncForm.url.trim(),
+            seriesId: syncForm.seriesId.trim(),
+            creatorName: syncForm.creatorName.trim(),
+            maxVideos: maxPerCall,
+            pageToken
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+        logout();
+        authError.value = 'Session expired — please sign in again.';
+        syncState.value = 'idle';
+        syncLoadingMore.value = false;
+        return null;
+    }
+    if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to fetch videos from YouTube.');
+    }
+    return data;
+};
+
+const fetchFromYouTube = async ({ useNextPage = false, appendToReview = false } = {}) => {
     if (!syncForm.url.trim()) return;
-    syncState.value = 'fetching';
     syncError.value = '';
-    syncDrafts.value = [];
-    expandedDescIds.clear();
+
+    if (appendToReview) {
+        syncLoadingMore.value = true;
+    } else {
+        syncState.value = 'fetching';
+        syncDrafts.value = [];
+        expandedDescIds.clear();
+        syncFetchStatus.loaded = 0;
+        syncFetchStatus.totalResults = 0;
+        syncFetchStatus.page = 0;
+        syncFetchStatus.skippedExisting = 0;
+    }
+
+    const fetchAllMode = syncForm.maxVideos === 'all';
+    const targetCount = fetchAllMode ? 1000 : Math.max(1, Number(syncForm.maxVideos) || 50);
+    const maxPages = fetchAllMode ? 20 : 12; // safety cap (up to 1,000 videos per run)
+
+    let token = useNextPage ? syncMeta.nextPageToken : '';
+    const collected = [];
+    const seenIds = new Set(appendToReview ? syncDrafts.value.map((d) => String(d.youtube_id)) : []);
+    let skipped = 0;
+    let lastData = null;
 
     try {
-        const res = await fetch('/api/youtube-sync', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${store.adminToken}`
-            },
-            body: JSON.stringify({
-                url: syncForm.url.trim(),
-                seriesId: syncForm.seriesId.trim(),
-                creatorName: syncForm.creatorName.trim(),
-                maxVideos: syncForm.maxVideos
-            })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 401) {
-            logout();
-            authError.value = 'Session expired — please sign in again.';
-            syncState.value = 'idle';
+        for (let page = 0; page < maxPages; page++) {
+            const batchSize = fetchAllMode ? 50 : Math.min(50, Math.max(1, targetCount - collected.length));
+            // Always fetch whole 50-item pages when skipping existing or paginating so pageToken stays clean
+            const reqSize = syncForm.skipExisting || fetchAllMode || useNextPage ? 50 : batchSize;
+            const data = await requestYouTubePage(token, reqSize);
+            if (!data) return; // session expired handled
+
+            lastData = data;
+            syncFetchStatus.page += 1;
+            if (data.totalResults) syncFetchStatus.totalResults = data.totalResults;
+
+            const rawList = Array.isArray(data.videos) ? data.videos : [];
+            rawList.forEach((v, idx) => {
+                const vidId = String(v?.youtube_id || '').trim();
+                if (!vidId || seenIds.has(vidId)) return;
+                if (syncForm.skipExisting && isExistingVideo(vidId)) {
+                    skipped += 1;
+                    return;
+                }
+                seenIds.add(vidId);
+                collected.push(mapDraftVideo(v, syncDrafts.value.length + collected.length + idx, data.playlistTitle));
+            });
+
+            syncFetchStatus.loaded = appendToReview
+                ? syncDrafts.value.length + collected.length
+                : collected.length;
+            syncFetchStatus.skippedExisting += skipped;
+            skipped = 0;
+
+            token = String(data.nextPageToken || '');
+            const hasMore = Boolean(data.hasMore && token);
+
+            syncMeta.nextPageToken = token;
+            syncMeta.hasMore = hasMore;
+            if (data.playlistTitle) syncMeta.playlistTitle = data.playlistTitle;
+            if (data.channelTitle) syncMeta.channelTitle = data.channelTitle;
+            if (data.seriesId) syncMeta.seriesId = data.seriesId;
+            if (data.totalResults) syncMeta.totalResults = data.totalResults;
+
+            if (!hasMore) break;
+            if (!fetchAllMode && collected.length >= targetCount) break;
+            // For "Load next batch" without skipExisting, fetch exactly one page at a time
+            if (appendToReview && !syncForm.skipExisting) break;
+        }
+
+        if (appendToReview) {
+            syncDrafts.value = [...syncDrafts.value, ...collected];
+            syncMeta.total = syncDrafts.value.length;
+            if (!collected.length && !syncMeta.hasMore) {
+                syncError.value = 'No more new videos found in this playlist or channel.';
+            }
+            syncLoadingMore.value = false;
             return;
         }
-        if (!res.ok || !data.ok) {
-            throw new Error(data.error || 'Failed to fetch videos from YouTube.');
+
+        syncDrafts.value = collected;
+        syncMeta.total = syncDrafts.value.length;
+
+        if (lastData?.seriesId) syncForm.seriesId = lastData.seriesId;
+        if (!syncForm.creatorName && lastData?.channelTitle) syncForm.creatorName = lastData.channelTitle;
+
+        if (!collected.length) {
+            syncError.value = syncFetchStatus.skippedExisting > 0
+                ? `All ${syncFetchStatus.skippedExisting} fetched videos are already in your library. Uncheck "Skip already saved videos" to re-sync them.`
+                : 'No new public videos found in that playlist or channel.';
+            syncState.value = 'error';
+            return;
         }
-
-        syncDrafts.value = (data.videos || []).map((v, idx) => ({
-            ...v,
-            title: String(v.title || '').trim(),
-            description: String(v.description || ''),
-            series_info: {
-                order: Number(v.series_info?.order) || idx + 1,
-                name: String(v.series_info?.name || data.playlistTitle || syncForm.seriesId || '').trim()
-            },
-            location: {
-                city: String(v.location?.city || ''),
-                country: String(v.location?.country || ''),
-                lat: isFiniteCoord(v.location?.lat, v.location?.lng) ? v.location.lat : null,
-                lng: isFiniteCoord(v.location?.lat, v.location?.lng) ? v.location.lng : null
-            },
-            _include: true
-        }));
-
-        syncMeta.playlistTitle = data.playlistTitle || '';
-        syncMeta.channelTitle = data.channelTitle || '';
-        syncMeta.seriesId = data.seriesId || '';
-        syncMeta.total = data.total || syncDrafts.value.length;
-
-        if (data.seriesId) syncForm.seriesId = data.seriesId;
-        if (!syncForm.creatorName && data.channelTitle) syncForm.creatorName = data.channelTitle;
 
         syncState.value = 'review';
     } catch (e) {
         syncError.value = e?.message || 'Could not fetch playlist.';
-        syncState.value = 'error';
+        if (appendToReview) {
+            syncLoadingMore.value = false;
+        } else {
+            syncState.value = 'error';
+        }
     }
 };
+
+const fetchNextBatch = () => fetchFromYouTube({ useNextPage: true, appendToReview: syncState.value === 'review' });
 
 const saveSyncedVideos = async () => {
     const toSave = includedDrafts.value;
@@ -416,6 +518,14 @@ const resetSync = () => {
     syncMeta.channelTitle = '';
     syncMeta.seriesId = '';
     syncMeta.total = 0;
+    syncMeta.totalResults = 0;
+    syncMeta.nextPageToken = '';
+    syncMeta.hasMore = false;
+    syncFetchStatus.loaded = 0;
+    syncFetchStatus.totalResults = 0;
+    syncFetchStatus.page = 0;
+    syncFetchStatus.skippedExisting = 0;
+    syncLoadingMore.value = false;
     syncState.value = 'idle';
     syncError.value = '';
     syncDrafts.value = [];
@@ -1255,11 +1365,12 @@ onBeforeUnmount(() => {
 
                     <div class="au-grid-2 au-align-end">
                         <div class="au-field">
-                            <label class="au-label" for="au-sync-max">Max Videos</label>
-                            <select id="au-sync-max" v-model.number="syncForm.maxVideos" class="au-input">
-                                <option :value="10">10 videos</option>
+                            <label class="au-label" for="au-sync-max">Videos to Fetch</label>
+                            <select id="au-sync-max" v-model="syncForm.maxVideos" class="au-input">
                                 <option :value="25">25 videos</option>
                                 <option :value="50">50 videos</option>
+                                <option :value="100">100 videos</option>
+                                <option value="all">All videos (auto-load batches)</option>
                             </select>
                         </div>
 
@@ -1275,13 +1386,26 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
+                    <label class="au-toggle-row" for="au-sync-skip-existing">
+                        <input
+                            id="au-sync-skip-existing"
+                            v-model="syncForm.skipExisting"
+                            type="checkbox"
+                            class="au-checkbox"
+                        />
+                        <span>
+                            <strong>Skip videos already in library</strong>
+                            <small class="au-toggle-hint">Auto-continues past already-saved videos so re-running fetches the rest.</small>
+                        </span>
+                    </label>
+
                     <div v-if="syncError" class="au-alert au-alert-danger" role="alert">
                         <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
                         <span>{{ syncError }}</span>
                     </div>
 
                     <p class="au-hint">
-                        Imports titles, thumbnails, durations, descriptions, and episode order. You can edit every entry and check for existing duplicates before saving.
+                        Imports titles, thumbnails, durations, descriptions, and episode order. You can edit every entry and load more batches before saving.
                     </p>
 
                     <div class="au-actions">
@@ -1289,7 +1413,7 @@ onBeforeUnmount(() => {
                             type="button"
                             class="au-btn au-btn-primary"
                             :disabled="!syncForm.url.trim()"
-                            @click="fetchFromYouTube"
+                            @click="fetchFromYouTube()"
                         >
                             <span>Fetch Videos</span>
                             <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
@@ -1300,8 +1424,17 @@ onBeforeUnmount(() => {
                 <!-- Fetching -->
                 <div v-else-if="syncState === 'fetching'" class="au-center-state">
                     <div class="au-spinner" aria-hidden="true"></div>
-                    <div class="au-state-title">Fetching from YouTube…</div>
-                    <p class="au-state-sub">Pulling titles, durations, thumbnails, and descriptions.</p>
+                    <div class="au-state-title">
+                        {{ syncFetchStatus.page > 0 ? `Fetching page ${syncFetchStatus.page}…` : 'Fetching from YouTube…' }}
+                    </div>
+                    <p class="au-state-sub">
+                        <template v-if="syncFetchStatus.loaded > 0 || syncFetchStatus.skippedExisting > 0">
+                            {{ syncFetchStatus.loaded }} new loaded<span v-if="syncFetchStatus.skippedExisting > 0"> · {{ syncFetchStatus.skippedExisting }} already saved skipped</span><span v-if="syncFetchStatus.totalResults > 0"> · ~{{ syncFetchStatus.totalResults }} total on YouTube</span>
+                        </template>
+                        <template v-else>
+                            Pulling titles, durations, thumbnails, and descriptions.
+                        </template>
+                    </p>
                 </div>
 
                 <!-- Review table/list (no map) -->
@@ -1309,14 +1442,32 @@ onBeforeUnmount(() => {
                     <div class="au-review-toolbar">
                         <div class="au-review-meta">
                             <h3 class="au-section-title">{{ syncMeta.playlistTitle || syncForm.seriesId || 'Fetched Videos' }}</h3>
-                            <span class="au-pill au-pill-neutral">{{ syncDrafts.length }} fetched</span>
+                            <span class="au-pill au-pill-neutral">
+                                {{ syncDrafts.length }} fetched<template v-if="syncMeta.totalResults > syncDrafts.length"> / ~{{ syncMeta.totalResults }}</template>
+                            </span>
                             <span class="au-pill au-pill-emerald">{{ draftNewCount }} new</span>
                             <span v-if="draftExistingCount > 0" class="au-pill au-pill-amber">
                                 {{ draftExistingCount }} existing
                             </span>
+                            <span v-if="syncFetchStatus.skippedExisting > 0" class="au-pill au-pill-neutral">
+                                {{ syncFetchStatus.skippedExisting }} already saved skipped
+                            </span>
                         </div>
                         <button type="button" class="au-link-btn" @click="toggleSelectAllDrafts">
                             {{ allDraftsSelected ? 'Deselect all' : 'Select all' }}
+                        </button>
+                    </div>
+
+                    <div v-if="syncMeta.hasMore" class="au-load-more-banner">
+                        <span>More videos are available in this playlist/channel.</span>
+                        <button
+                            type="button"
+                            class="au-btn au-btn-secondary au-btn-sm"
+                            :disabled="syncLoadingMore"
+                            @click="fetchNextBatch"
+                        >
+                            <span v-if="syncLoadingMore" class="au-btn-spinner dark" aria-hidden="true"></span>
+                            <span>{{ syncLoadingMore ? 'Loading more…' : 'Load next batch' }}</span>
                         </button>
                     </div>
 
@@ -1487,7 +1638,20 @@ onBeforeUnmount(() => {
                         <span v-if="saveProgress.updatedCount">{{ saveProgress.updatedCount }} updated</span>
                     </p>
                     <div class="au-actions au-actions-center">
-                        <button type="button" class="au-btn au-btn-primary" @click="jumpToManage(syncForm.seriesId)">
+                        <button
+                            v-if="syncMeta.hasMore"
+                            type="button"
+                            class="au-btn au-btn-primary"
+                            @click="fetchFromYouTube({ useNextPage: true, appendToReview: false })"
+                        >
+                            <span>Fetch Next Batch</span>
+                            <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                        </button>
+                        <button
+                            type="button"
+                            :class="['au-btn', syncMeta.hasMore ? 'au-btn-secondary' : 'au-btn-primary']"
+                            @click="jumpToManage(syncForm.seriesId)"
+                        >
                             <span>Manage Videos</span>
                             <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
                         </button>
@@ -3574,5 +3738,63 @@ onBeforeUnmount(() => {
     .au-hide-xs {
         display: none;
     }
+}
+
+.au-toggle-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 12px;
+    border: 1px solid var(--au-border);
+    background: var(--au-surface-subtle, #f7f6f2);
+    cursor: pointer;
+    font-size: 0.84rem;
+    color: var(--au-ink);
+    line-height: 1.35;
+}
+
+.au-toggle-row input {
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+.au-toggle-row strong {
+    display: block;
+    font-weight: 700;
+}
+
+.au-toggle-hint {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.76rem;
+    color: var(--au-muted);
+    font-weight: 400;
+}
+
+.au-load-more-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid #bae6fd;
+    background: #f0f9ff;
+    color: #0369a1;
+    font-size: 0.83rem;
+    font-weight: 600;
+}
+
+.au-btn-sm {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+}
+
+.au-btn-spinner.dark {
+    border-color: rgba(15, 23, 42, 0.2);
+    border-top-color: #0284c7;
 }
 </style>
