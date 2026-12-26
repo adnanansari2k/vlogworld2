@@ -4,22 +4,18 @@
         xsi:schemaLocation="http://www.sitemaps.org/schemas/sitemap/0.9
         http://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd">
 
-  <!-- Main app -->
   <url>
     <loc>https://vlogworld2.netlify.app/</loc>
-    <lastmod>2025-01-01</lastmod>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
 
-  <!-- Add more URLs here as you add routes/pages -->
-  <!-- Example when you add country pages:
   <url>
-    <loc>https://vlogworld2.netlify.app/country/kazakhstan</loc>
-    <lastmod>2025-01-01</lastmod>
+    <loc>https://vlogworld2.netlify.app/about.html</loc>
+    <lastmod>2026-12-24</lastmod>
     <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
+    <priority>0.6</priority>
   </url>
-  -->
 
 </urlset>

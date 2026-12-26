@@ -1,4 +1,4 @@
-# VlogWorld â€” robots.txt
+# VlogWorld - robots.txt
 # https://vlogworld2.netlify.app/robots.txt
 
 User-agent: *

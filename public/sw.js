@@ -1,9 +1,10 @@
-const CACHE_NAME = 'vlogworld-v1';
+const CACHE_NAME = 'vlogworld-v3';
 const ASSETS = [
   '/',
   '/index.html',
-  'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'
+  '/favicon.svg',
+  '/manifest.json',
+  'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.0.1/css/all.min.css'
 ];
 
 // Install Service Worker
@@ -28,6 +29,7 @@ self.addEventListener('activate', (event) => {
 
 // Fetching strategy: Network First, falling back to cache
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   event.respondWith(
     fetch(event.request).catch(() => {
       return caches.match(event.request);

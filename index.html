@@ -5,36 +5,37 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-    <!-- ── Primary SEO ──────────────────────────────────────── -->
+    <!-- Primary SEO -->
     <title>VlogWorld — Motorcycle Travel Routes & Adventure Vlogs</title>
     <meta name="google-site-verification" content="hBQwXQAq4C4gMnpKxM_j2yVRIe6uT50RJVtuY1uLwLQ" />
-    <meta name="description" content="Explore motorcycle travel routes across Central Asia, the Middle East and beyond. Watch real adventure vlogs, track routes on a live map, and discover destinations episode by episode." />
-    <meta name="keywords" content="motorcycle travel, adventure vlog, route map, Central Asia, Middle East, motorbike journey, travel documentary" />
+    <meta name="description" content="Explore motorcycle travel routes and adventure vlog series across Central Asia, the Middle East, and beyond. Watch curated journeys episode by episode." />
+    <meta name="keywords" content="motorcycle travel, adventure vlog, motorcycle travel routes, Central Asia, Middle East, motorbike journey, travel documentary, moto vlog series" />
     <meta name="author" content="VlogWorld" />
     <link rel="canonical" href="https://vlogworld2.netlify.app/" />
+    <link rel="manifest" href="/manifest.json" />
 
-    <!-- ── Open Graph (Facebook, WhatsApp, LinkedIn) ─────────── -->
+    <!-- Open Graph (Facebook, WhatsApp, LinkedIn) -->
     <meta property="og:type"        content="website" />
     <meta property="og:url"         content="https://vlogworld2.netlify.app/" />
     <meta property="og:title"       content="VlogWorld — Motorcycle Travel Routes & Adventure Vlogs" />
-    <meta property="og:description" content="Explore motorcycle travel routes across Central Asia, the Middle East and beyond. Watch real adventure vlogs, track routes on a live map." />
+    <meta property="og:description" content="Explore motorcycle travel routes and adventure vlog series across Central Asia, the Middle East, and beyond." />
     <meta property="og:image"       content="https://vlogworld2.netlify.app/og-image.jpg" />
     <meta property="og:site_name"   content="VlogWorld" />
 
-    <!-- ── Twitter / X Card ──────────────────────────────────── -->
+    <!-- Twitter / X Card -->
     <meta name="twitter:card"        content="summary_large_image" />
     <meta name="twitter:title"       content="VlogWorld — Motorcycle Travel Routes & Adventure Vlogs" />
-    <meta name="twitter:description" content="Real adventure vlogs mapped live. Central Asia, Middle East, and beyond." />
+    <meta name="twitter:description" content="Curated motorcycle travel routes and adventure vlog series from Central Asia, the Middle East, and beyond." />
     <meta name="twitter:image"       content="https://vlogworld2.netlify.app/og-image.jpg" />
 
-    <!-- ── Structured Data (JSON-LD) ─────────────────────────── -->
+    <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebSite",
       "name": "VlogWorld",
       "url": "https://vlogworld2.netlify.app/",
-      "description": "Motorcycle travel routes and adventure vlogs mapped across Central Asia, the Middle East and beyond.",
+      "description": "Motorcycle travel routes and adventure vlog series across Central Asia, the Middle East, and beyond.",
       "potentialAction": {
         "@type": "SearchAction",
         "target": "https://vlogworld2.netlify.app/?q={search_term_string}",
@@ -43,24 +44,25 @@
     }
     </script>
 
-    <!-- ── Performance: preconnect to key origins ─────────────── -->
+    <!-- Performance: preconnect to key origins -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://img.youtube.com" />
     <link rel="preconnect" href="https://firestore.googleapis.com" />
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
 
-    <!-- ── Google Analytics 4 ─────────────────────────────────── -->
-    <!-- Replace G-XXXXXXXXXX with your real GA4 Measurement ID   -->
-    <!-- Get it from: analytics.google.com → Admin → Data Streams -->
+    <!-- Typography: Editorial heading + crisp UI sans -->
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+    <!-- Google Analytics 4 -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-N9SFSCM5CN"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){ dataLayer.push(arguments); }
       gtag('js', new Date());
       gtag('config', 'G-N9SFSCM5CN', {
-        page_title:    'VlogWorld',
-        page_location: window.location.href,
+        page_title:     'VlogWorld',
+        page_location:  window.location.href,
         send_page_view: true
       });
 
@@ -69,15 +71,15 @@
         gtag('event', 'video_play', {
           event_category: 'engagement',
           event_label:    videoTitle,
-          video_location: location,
+          video_location: location
         });
       };
     </script>
 
-    <!-- ── Theme color (browser chrome on mobile) ─────────────── -->
-    <meta name="theme-color" content="#0f172a" />
+    <!-- Theme color (browser chrome on mobile) -->
+    <meta name="theme-color" content="#FAFAF8" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.0.1/css/all.min.css" integrity="sha512-2SwdPD6INVrV/lHTZbO2nodKhrnDdJK9/kg2XD1r9uGqPo1cUbujc+IYdlYdEErWNu69gVcYgdxlmVmzTWnetw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
   </head>
   <body>

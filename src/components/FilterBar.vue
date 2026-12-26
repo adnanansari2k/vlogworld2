@@ -1,220 +1,810 @@
 <script setup>
-import { computed, ref, reactive } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { store, actions, getters } from '../stores/vlogStore';
+import { FILTER_OPTIONS } from '../utils/videoFilters';
+import { useCountry } from '../assets/useCountry';
 
-const creators = computed(() => getters.uniqueCreators.value || []);
+const { getFlag } = useCountry();
 
-// â”€â”€ Initialize store.expFilters once â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-if (!store.expFilters) {
-    store.expFilters = reactive({ season: '', difficulty: '', landscape: [], weather: [] });
-}
+const tabs = [
+  { id: 'All', label: 'All Videos' },
+  { id: 'Series', label: 'Series' },
+  { id: 'Bookmarked', label: 'Saved' },
+  { id: 'History', label: 'Watched' }
+];
 
-const resetExpFilters = () => {
-    store.expFilters.season     = '';
-    store.expFilters.difficulty = '';
-    store.expFilters.landscape  = [];
-    store.expFilters.weather    = [];
+const creators = computed(() => getters.creators.value || []);
+const countries = computed(() => getters.countries.value || []);
+const expCount = computed(() => getters.activeExpFilterCount.value || 0);
+const showSort = computed(() => !(store.filter === 'Series' && !store.activeSeriesId));
+
+const isTabActive = (tabId) => {
+  if (tabId === 'Series') {
+    return store.filter === 'Series' || Boolean(store.activeSeriesId);
+  }
+  return store.filter === tabId && !store.activeSeriesId;
 };
 
-const setFilter = (f) => {
-    store.activeSeriesId = null;
-    store.filter = f;
-    // Reset experience filters whenever tab changes
-    resetExpFilters();
+const onSelectTab = (tabId) => {
+  actions.setFilter(tabId);
 };
 
-// â”€â”€ Modal state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const showModal = ref(false);
-const draft = reactive({ season: '', difficulty: '', landscape: [], weather: [] });
+const onCreatorChange = (e) => actions.setCreator(e.target.value);
+const onCountryChange = (e) => actions.setCountry(e.target.value);
+const onSortChange = (e) => actions.setSort(e.target.value);
 
-const openModal = () => {
-    draft.season     = store.expFilters.season;
-    draft.difficulty = store.expFilters.difficulty;
-    draft.landscape  = [...store.expFilters.landscape];
-    draft.weather    = [...store.expFilters.weather];
-    showModal.value  = true;
+const sortLabelMap = Object.fromEntries(
+  FILTER_OPTIONS.SORT_OPTIONS.map((opt) => [opt.value, opt.label])
+);
+
+const activeChips = computed(() => {
+  const chips = [];
+  if (store.searchQuery.trim()) {
+    chips.push({
+      id: 'search',
+      label: `Search: "${store.searchQuery.trim()}"`,
+      remove: () => actions.setSearch('')
+    });
+  }
+  if (store.selectedCreator) {
+    chips.push({
+      id: 'creator',
+      label: store.selectedCreator,
+      remove: () => actions.setCreator('')
+    });
+  }
+  if (store.selectedCountry) {
+    chips.push({
+      id: 'country',
+      label: `${getFlag(store.selectedCountry)} ${store.selectedCountry}`,
+      remove: () => actions.setCountry('')
+    });
+  }
+  const f = store.expFilters || {};
+  if (f.season) {
+    chips.push({
+      id: `season-${f.season}`,
+      label: `Season: ${capitalize(f.season)}`,
+      remove: () => actions.setExpFilters({ ...f, season: '' })
+    });
+  }
+  if (f.difficulty) {
+    chips.push({
+      id: `difficulty-${f.difficulty}`,
+      label: `Difficulty: ${capitalize(f.difficulty)}`,
+      remove: () => actions.setExpFilters({ ...f, difficulty: '' })
+    });
+  }
+  (f.landscape || []).forEach((item) => {
+    chips.push({
+      id: `landscape-${item}`,
+      label: capitalize(item),
+      remove: () =>
+        actions.setExpFilters({
+          ...f,
+          landscape: f.landscape.filter((x) => x !== item)
+        })
+    });
+  });
+  (f.weather || []).forEach((item) => {
+    chips.push({
+      id: `weather-${item}`,
+      label: capitalize(item),
+      remove: () =>
+        actions.setExpFilters({
+          ...f,
+          weather: f.weather.filter((x) => x !== item)
+        })
+    });
+  });
+  if (store.sortBy && store.sortBy !== 'newest' && !(store.activeSeriesId && store.sortBy === 'order')) {
+    chips.push({
+      id: 'sort',
+      label: `Sort: ${sortLabelMap[store.sortBy] || store.sortBy}`,
+      remove: () => actions.setSort(store.activeSeriesId ? 'order' : 'newest')
+    });
+  }
+  return chips;
+});
+
+const capitalize = (val) => {
+  const s = String(val || '');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 };
 
-const applyFilters = () => {
-    store.expFilters.season     = draft.season;
-    store.expFilters.difficulty = draft.difficulty;
-    store.expFilters.landscape  = [...draft.landscape];
-    store.expFilters.weather    = [...draft.weather];
-    showModal.value = false;
+// Experience filter popover state
+const expOpen = ref(false);
+const expAnchor = ref(null);
+const draft = reactive({
+  season: '',
+  difficulty: '',
+  landscape: [],
+  weather: []
+});
+
+const syncDraftFromStore = () => {
+  const f = store.expFilters || {};
+  draft.season = f.season || '';
+  draft.difficulty = f.difficulty || '';
+  draft.landscape = Array.isArray(f.landscape) ? [...f.landscape] : [];
+  draft.weather = Array.isArray(f.weather) ? [...f.weather] : [];
+};
+
+const toggleExp = () => {
+  if (!expOpen.value) {
+    syncDraftFromStore();
+    expOpen.value = true;
+  } else {
+    expOpen.value = false;
+  }
+};
+
+const closeExp = () => {
+  expOpen.value = false;
+};
+
+const toggleMulti = (arr, val) => {
+  const idx = arr.indexOf(val);
+  if (idx === -1) arr.push(val);
+  else arr.splice(idx, 1);
 };
 
 const resetDraft = () => {
-    draft.season = ''; draft.difficulty = ''; draft.landscape = []; draft.weather = [];
+  draft.season = '';
+  draft.difficulty = '';
+  draft.landscape = [];
+  draft.weather = [];
 };
 
-const toggleArr = (arr, val) => {
-    const i = arr.indexOf(val);
-    if (i === -1) arr.push(val);
-    else arr.splice(i, 1);
+const applyExp = () => {
+  actions.setExpFilters({
+    season: draft.season,
+    difficulty: draft.difficulty,
+    landscape: [...draft.landscape],
+    weather: [...draft.weather]
+  });
+  expOpen.value = false;
 };
 
-const activeCount = computed(() => {
-    const f = store.expFilters;
-    if (!f) return 0;
-    return (f.season ? 1 : 0) + (f.difficulty ? 1 : 0) + (f.landscape?.length || 0) + (f.weather?.length || 0);
+const onDocumentClick = (e) => {
+  if (!expOpen.value) return;
+  if (expAnchor.value && !expAnchor.value.contains(e.target)) {
+    expOpen.value = false;
+  }
+};
+
+const onKeydown = (e) => {
+  if (e.key === 'Escape' && expOpen.value) {
+    expOpen.value = false;
+  }
+};
+
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick);
+  window.addEventListener('keydown', onKeydown);
 });
 
-const SEASONS    = ['Spring', 'Summer', 'Autumn', 'Winter'];
-const DIFFICULTY = ['Easy', 'Moderate', 'Hard'];
-const LANDSCAPE  = ['Mountain', 'Desert', 'Lake', 'City', 'Forest', 'Highway'];
-const WEATHER    = ['Sunny', 'Cloudy', 'Rain', 'Snow', 'Windy', 'Fog'];
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentClick);
+  window.removeEventListener('keydown', onKeydown);
+});
 </script>
 
 <template>
-    <div class="nav-bar-wrapper">
-        <div class="scroll-tabs">
-            <button :class="['nav-pill', { active: store.filter === 'All' && !store.activeSeriesId }]"
-                @click="setFilter('All')">Explore</button>
+  <section class="filter-bar" aria-label="Browse and filter videos">
+    <div class="container filter-inner">
+      <div class="filter-row">
+        <!-- Navigation Tabs -->
+        <nav class="tabs-group" aria-label="Video collections">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            class="tab-pill"
+            :class="{ active: isTabActive(tab.id) }"
+            :aria-pressed="isTabActive(tab.id)"
+            @click="onSelectTab(tab.id)"
+          >
+            {{ tab.label }}
+          </button>
+        </nav>
 
-            <div class="dropdown-pill-container" v-if="creators.length > 0">
-                <select v-model="store.selectedCreator" class="nav-pill-select"
-                    :class="{ active: store.selectedCreator !== '' }">
-                    <option value="">All Creators</option>
-                    <option v-for="name in creators" :key="name" :value="name">{{ name }}</option>
-                </select>
-                <i class="fa-solid fa-chevron-down select-arrow"></i>
-            </div>
+        <!-- Dropdowns & Experience Filter -->
+        <div class="controls-group">
+          <label v-if="creators.length" class="select-wrap">
+            <span class="sr-only">Filter by creator</span>
+            <select
+              id="filter-creator"
+              class="filter-select"
+              :class="{ active: Boolean(store.selectedCreator) }"
+              :value="store.selectedCreator"
+              aria-label="Filter by creator"
+              @change="onCreatorChange"
+            >
+              <option value="">All Creators</option>
+              <option v-for="c in creators" :key="c" :value="c">{{ c }}</option>
+            </select>
+            <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </label>
 
-            <button :class="['nav-pill', { active: store.filter === 'Series' || store.activeSeriesId }]"
-                @click="setFilter('Series')">Journeys</button>
-            <button :class="['nav-pill', { active: store.filter === 'Bookmarked' }]"
-                @click="setFilter('Bookmarked')">Wishlist</button>
-            <button :class="['nav-pill', { active: store.filter === 'History' }]"
-                @click="setFilter('History')">Recents</button>
+          <label v-if="countries.length" class="select-wrap">
+            <span class="sr-only">Filter by country</span>
+            <select
+              id="filter-country"
+              class="filter-select"
+              :class="{ active: Boolean(store.selectedCountry) }"
+              :value="store.selectedCountry"
+              aria-label="Filter by country"
+              @change="onCountryChange"
+            >
+              <option value="">All Countries</option>
+              <option v-for="country in countries" :key="country" :value="country">
+                {{ getFlag(country) }} {{ country }}
+              </option>
+            </select>
+            <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </label>
 
-            <button :class="['nav-pill', 'exp-pill', { 'exp-on': activeCount > 0 }]" @click="openModal">
-                <i class="fa-solid fa-sliders"></i>
-                Experience
-                <span v-if="activeCount > 0" class="exp-badge">{{ activeCount }}</span>
+          <label v-if="showSort" class="select-wrap">
+            <span class="sr-only">Sort videos</span>
+            <select
+              id="filter-sort"
+              class="filter-select"
+              :value="store.sortBy"
+              aria-label="Sort videos"
+              @change="onSortChange"
+            >
+              <option v-for="opt in FILTER_OPTIONS.SORT_OPTIONS" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+            <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </label>
+
+          <!-- Experience Filter Popover Trigger -->
+          <div ref="expAnchor" class="exp-anchor">
+            <button
+              id="btn-exp-filters"
+              type="button"
+              class="exp-trigger"
+              :class="{ active: expCount > 0 || expOpen }"
+              :aria-expanded="expOpen"
+              aria-haspopup="dialog"
+              @click.stop="toggleExp"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14" />
+                <line x1="4" y1="10" x2="4" y2="3" />
+                <line x1="12" y1="21" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12" y2="3" />
+                <line x1="20" y1="21" x2="20" y2="16" />
+                <line x1="20" y1="12" x2="20" y2="3" />
+                <line x1="1" y1="14" x2="7" y2="14" />
+                <line x1="9" y1="8" x2="15" y2="8" />
+                <line x1="17" y1="16" x2="23" y2="16" />
+              </svg>
+              <span>Filters</span>
+              <span v-if="expCount > 0" class="exp-badge">{{ expCount }}</span>
             </button>
-        </div>
-    </div>
 
-    <Teleport to="body">
-        <Transition name="mfade">
-            <div v-if="showModal" class="backdrop" @click.self="showModal = false">
-                <div class="fmodal">
-
-                    <div class="mhead">
-                        <span class="mtitle">Filter Experience</span>
-                        <button class="btnx" @click="showModal = false">
-                            <i class="fa-solid fa-xmark"></i>
-                        </button>
-                    </div>
-
-                    <!-- Season â€” single -->
-                    <div class="fsec">
-                        <div class="flabel">Season</div>
-                        <div class="chips">
-                            <button v-for="s in SEASONS" :key="s"
-                                :class="['chip', { on: draft.season === s.toLowerCase() }]"
-                                @click="draft.season = draft.season === s.toLowerCase() ? '' : s.toLowerCase()">
-                                {{ s }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Landscape â€” multi -->
-                    <div class="fsec">
-                        <div class="flabel">Landscape <span class="fsub">multiple</span></div>
-                        <div class="chips">
-                            <button v-for="l in LANDSCAPE" :key="l"
-                                :class="['chip', { on: draft.landscape.includes(l.toLowerCase()) }]"
-                                @click="toggleArr(draft.landscape, l.toLowerCase())">
-                                {{ l }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Difficulty â€” single -->
-                    <div class="fsec">
-                        <div class="flabel">Difficulty</div>
-                        <div class="chips">
-                            <button v-for="d in DIFFICULTY" :key="d"
-                                :class="['chip', `d-${d.toLowerCase()}`, { on: draft.difficulty === d.toLowerCase() }]"
-                                @click="draft.difficulty = draft.difficulty === d.toLowerCase() ? '' : d.toLowerCase()">
-                                {{ d }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Weather â€” multi -->
-                    <div class="fsec">
-                        <div class="flabel">Weather <span class="fsub">multiple</span></div>
-                        <div class="chips">
-                            <button v-for="w in WEATHER" :key="w"
-                                :class="['chip', { on: draft.weather.includes(w.toLowerCase()) }]"
-                                @click="toggleArr(draft.weather, w.toLowerCase())">
-                                {{ w }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="mactions">
-                        <button class="btn-reset" @click="resetDraft">Reset</button>
-                        <button class="btn-apply" @click="applyFilters">Filter</button>
-                    </div>
-
+            <Transition name="vw-dialog">
+              <div
+                v-if="expOpen"
+                class="exp-popover"
+                role="dialog"
+                aria-modal="false"
+                aria-label="Filter by ride experience"
+              >
+                <div class="pop-header">
+                  <span class="pop-title">Ride Experience</span>
+                  <button type="button" class="pop-close" aria-label="Close filters" @click="closeExp">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
                 </div>
-            </div>
-        </Transition>
-    </Teleport>
+
+                <div class="pop-section">
+                  <div class="pop-label">Season</div>
+                  <div class="pop-chips">
+                    <button
+                      v-for="s in FILTER_OPTIONS.SEASONS"
+                      :key="s"
+                      type="button"
+                      class="pop-chip"
+                      :class="{ selected: draft.season === s.toLowerCase() }"
+                      :aria-pressed="draft.season === s.toLowerCase()"
+                      @click="draft.season = draft.season === s.toLowerCase() ? '' : s.toLowerCase()"
+                    >
+                      {{ s }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pop-section">
+                  <div class="pop-label">Difficulty</div>
+                  <div class="pop-chips">
+                    <button
+                      v-for="d in FILTER_OPTIONS.DIFFICULTY"
+                      :key="d"
+                      type="button"
+                      class="pop-chip"
+                      :class="{ selected: draft.difficulty === d.toLowerCase() }"
+                      :aria-pressed="draft.difficulty === d.toLowerCase()"
+                      @click="draft.difficulty = draft.difficulty === d.toLowerCase() ? '' : d.toLowerCase()"
+                    >
+                      {{ d }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pop-section">
+                  <div class="pop-label">Landscape <span class="pop-hint">any</span></div>
+                  <div class="pop-chips">
+                    <button
+                      v-for="l in FILTER_OPTIONS.LANDSCAPE"
+                      :key="l"
+                      type="button"
+                      class="pop-chip"
+                      :class="{ selected: draft.landscape.includes(l.toLowerCase()) }"
+                      :aria-pressed="draft.landscape.includes(l.toLowerCase())"
+                      @click="toggleMulti(draft.landscape, l.toLowerCase())"
+                    >
+                      {{ l }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pop-section">
+                  <div class="pop-label">Weather <span class="pop-hint">any</span></div>
+                  <div class="pop-chips">
+                    <button
+                      v-for="w in FILTER_OPTIONS.WEATHER"
+                      :key="w"
+                      type="button"
+                      class="pop-chip"
+                      :class="{ selected: draft.weather.includes(w.toLowerCase()) }"
+                      :aria-pressed="draft.weather.includes(w.toLowerCase())"
+                      @click="toggleMulti(draft.weather, w.toLowerCase())"
+                    >
+                      {{ w }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pop-footer">
+                  <button type="button" class="vw-btn pop-btn-reset" @click="resetDraft">Reset</button>
+                  <button type="button" class="vw-btn vw-btn-primary pop-btn-apply" @click="applyExp">
+                    Apply Filters
+                  </button>
+                </div>
+              </div>
+            </Transition>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Filter Chips -->
+      <div v-if="activeChips.length" class="active-chips-row">
+        <span class="chips-label">Active:</span>
+        <div class="active-chips-list">
+          <button
+            v-for="chip in activeChips"
+            :key="chip.id"
+            type="button"
+            class="active-chip"
+            :aria-label="`Remove ${chip.label}`"
+            @click="chip.remove()"
+          >
+            <span>{{ chip.label }}</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="clear-all-btn"
+            @click="actions.resetAllFilters()"
+          >
+            Clear all
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.nav-bar-wrapper { padding: 10px 16px; background: white; border-bottom: 1px solid #f1f5f9; position: sticky; top: 0; z-index: 100; }
-.scroll-tabs { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; align-items: center; }
-.scroll-tabs::-webkit-scrollbar { display: none; }
+.filter-bar {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-canvas);
+  position: relative;
+  z-index: 120;
+}
 
-.nav-pill { padding: 8px 18px; border-radius: 20px; border: 1.5px solid #f1f5f9; background: #f8fafc; color: #64748b; font-size: 0.85rem; font-weight: 800; cursor: pointer; white-space: nowrap; transition: all 0.18s; flex-shrink: 0; }
-.nav-pill.active { background: #0f172a; color: white; border-color: #0f172a; }
+.filter-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-block: 14px;
+}
 
-.exp-pill { display: flex; align-items: center; gap: 6px; }
-.exp-pill.exp-on { background: #2563eb; color: white; border-color: #2563eb; }
-.exp-badge { background: white; color: #2563eb; font-size: 0.68rem; font-weight: 900; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
-.exp-pill:not(.exp-on) .exp-badge { background: #2563eb; color: white; }
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
 
-.dropdown-pill-container { position: relative; display: flex; align-items: center; flex-shrink: 0; }
-.nav-pill-select { appearance: none; padding: 8px 30px 8px 18px; border-radius: 20px; border: 1.5px solid #f1f5f9; background: #f8fafc; color: #64748b; font-size: 0.85rem; font-weight: 800; cursor: pointer; font-family: inherit; outline: none; white-space: nowrap; }
-.nav-pill-select.active { background: #3b82f6; color: white; border-color: #3b82f6; }
-.select-arrow { position: absolute; right: 12px; font-size: 0.7rem; pointer-events: none; opacity: 0.6; }
-.nav-pill-select.active + .select-arrow { color: white; opacity: 1; }
+.tabs-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
 
-/* Backdrop */
-.backdrop { position: fixed; inset: 0; z-index: 9999; background: rgba(15,23,42,0.5); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.tabs-group::-webkit-scrollbar {
+  display: none;
+}
 
-/* Modal */
-.fmodal { background: white; width: 100%; max-width: 340px; border-radius: 20px; padding: 22px; box-shadow: 0 24px 60px rgba(0,0,0,0.22); display: flex; flex-direction: column; gap: 18px; max-height: 90vh; overflow-y: auto; }
-.mhead { display: flex; justify-content: space-between; align-items: center; }
-.mtitle { font-size: 1rem; font-weight: 800; color: #0f172a; }
-.btnx { background: #f1f5f9; border: none; color: #64748b; width: 28px; height: 28px; border-radius: 50%; cursor: pointer; font-size: 0.8rem; display: flex; align-items: center; justify-content: center; transition: background 0.15s; flex-shrink: 0; }
-.btnx:hover { background: #e2e8f0; }
+.tab-pill {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.16s var(--ease), border-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
 
-.fsec { display: flex; flex-direction: column; gap: 8px; }
-.flabel { font-size: 0.63rem; font-weight: 800; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.8px; display: flex; align-items: center; gap: 7px; }
-.fsub { font-size: 0.6rem; color: #cbd5e1; text-transform: none; letter-spacing: 0; font-weight: 600; }
+.tab-pill:hover {
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
 
-.chips { display: flex; flex-wrap: wrap; gap: 7px; }
-.chip { padding: 6px 14px; border-radius: 20px; border: 1.5px solid #e2e8f0; background: #f8fafc; color: #64748b; font-size: 0.8rem; font-weight: 700; cursor: pointer; transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.1s; user-select: none; }
-.chip:active { transform: scale(0.95); }
-.chip.on { background: #0f172a !important; color: white !important; border-color: #0f172a !important; }
+.tab-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
 
-.d-easy     { border-color: #bbf7d0; color: #059669; }
-.d-moderate { border-color: #fde68a; color: #b45309; }
-.d-hard     { border-color: #fecaca; color: #dc2626; }
+.controls-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 
-.mactions { display: flex; gap: 10px; }
-.btn-reset { flex: 1; padding: 11px 0; border-radius: 12px; border: 1.5px solid #e2e8f0; background: #f8fafc; color: #64748b; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: background 0.14s; }
-.btn-reset:hover { background: #f1f5f9; }
-.btn-apply { flex: 2; padding: 11px 0; border-radius: 12px; border: none; background: #0f172a; color: white; font-size: 0.85rem; font-weight: 800; cursor: pointer; transition: background 0.14s; }
-.btn-apply:hover { background: #1e293b; }
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 
-.mfade-enter-active { transition: opacity 0.18s ease, transform 0.18s ease; }
-.mfade-leave-active { transition: opacity 0.14s ease, transform 0.14s ease; }
-.mfade-enter-from, .mfade-leave-to { opacity: 0; transform: scale(0.95) translateY(8px); }
+.filter-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 36px;
+  padding: 0 32px 0 13px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 190px;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.filter-select:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.filter-select.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.select-chevron {
+  position: absolute;
+  right: 11px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.filter-select.active + .select-chevron {
+  color: var(--accent-hover);
+}
+
+/* Experience Filter Popover */
+.exp-anchor {
+  position: relative;
+}
+
+.exp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+  white-space: nowrap;
+  transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.exp-trigger:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.exp-trigger.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.exp-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.exp-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  z-index: 300;
+}
+
+.pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pop-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pop-close {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.pop-close:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pop-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pop-hint {
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+  opacity: 0.8;
+}
+
+.pop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pop-chip {
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.pop-chip:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.pop-chip.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.pop-footer {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.pop-btn-reset {
+  flex: 1;
+  min-height: 36px;
+  font-size: 0.84rem;
+}
+
+.pop-btn-apply {
+  flex: 1.7;
+  min-height: 36px;
+  font-size: 0.84rem;
+}
+
+/* Active Chips Row */
+.active-chips-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.chips-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.active-chips-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color 0.14s var(--ease);
+}
+
+.active-chip:hover {
+  background: #cdeafd;
+}
+
+.clear-all-btn {
+  background: none;
+  border: none;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 0.14s var(--ease);
+}
+
+.clear-all-btn:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 639px) {
+  .filter-inner {
+    padding-block: 10px 12px;
+  }
+
+  .filter-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .controls-group {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    overflow: visible;
+  }
+
+  .select-wrap,
+  .exp-anchor {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .filter-select,
+  .exp-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .exp-popover {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    top: auto;
+    bottom: 16px;
+    width: auto;
+    max-width: none;
+    max-height: 82vh;
+    overflow-y: auto;
+    z-index: 600;
+  }
+}
 </style>

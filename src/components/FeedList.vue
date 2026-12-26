@@ -1,128 +1,457 @@
 <script setup>
 import { computed } from 'vue';
-import { getters, actions, store } from '../stores/vlogStore';
+import { store, getters, actions } from '../stores/vlogStore';
+import VideoCard from './VideoCard.vue';
 
-const LANDSCAPE_ALIASES = {
-    mountain: ['mountain', 'plateau', 'national_park'],
-    desert:   ['desert', 'canyon'],
-    lake:     ['lake'],
-    city:     ['city'],
-    forest:   ['forest', 'national_park'],
-    highway:  ['highway', 'road'],
-};
+const allFiltered = computed(() => getters.filteredVideos.value || []);
+const visibleVideos = computed(() => getters.paginatedVideos.value || []);
+const hasMore = computed(() => getters.hasMoreVideos.value);
+const activeSeries = computed(() => getters.activeSeries.value);
+const hasFilters = computed(() => getters.hasAnyActiveFilter.value);
 
-const videoList = computed(() => {
-    const base = getters.filteredVideos.value || [];
-    const f = store.expFilters;
-    if (!f) return base;
-
-    const { season, difficulty_score, landscape } = f;
-    if (!season && !difficulty_score && (!landscape || !landscape.length)) return base;
-
-    return base.filter(v => {
-        const ex = v.experience;
-        if (!ex) return false;
-
-        // Season â€” exact match on ex.season
-        if (season && ex.season !== season) return false;
-
-        // difficulty_score â€” score range
-        if (difficulty_score) {
-            const score = ex.difficulty_score_score;
-            if (score == null) return false;
-            if (difficulty_score === 'easy'     && !(score >= 1 && score <= 3)) return false;
-            if (difficulty_score === 'moderate' && !(score >= 4 && score <= 6)) return false;
-            if (difficulty_score === 'hard'     && !(score >= 7 && score <= 10)) return false;
-        }
-
-        // Landscape â€” OR logic, any selected must match
-        if (landscape && landscape.length) {
-            const ep = ex.landscape || [];
-            const match = landscape.some(sel =>
-                (LANDSCAPE_ALIASES[sel] || [sel]).some(a => ep.includes(a))
-            );
-            if (!match) return false;
-        }
-
-        return true;
-    });
+const seriesProgressPct = computed(() => {
+  const s = activeSeries.value;
+  if (!s || !s.count) return 0;
+  return Math.min(100, Math.round((s.watchedCount / s.count) * 100));
 });
 
-// Key for TransitionGroup â€” changes when filters change
-const listKey = computed(() => {
-    const f = store.expFilters;
-    return store.filter +
-        (store.activeSeriesId || '') +
-        (f ? f.season + f.difficulty_score + (f.landscape || []).join(',') : '');
+const fmtKm = (km) => {
+  const n = Number(km) || 0;
+  if (n <= 0) return '';
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k km` : `${Math.round(n)} km`;
+};
+
+const pageHeading = computed(() => {
+  if (store.filter === 'Bookmarked') return 'Saved Videos';
+  if (store.filter === 'History') return 'Watch History';
+  return 'Motorcycle Travel Routes & Adventure Vlogs';
+});
+
+const emptyTitle = computed(() => {
+  if (store.videos.length === 0) return 'No videos yet';
+  if (hasFilters.value) return 'No matching videos';
+  if (store.filter === 'Bookmarked') return 'No saved videos yet';
+  if (store.filter === 'History') return 'Your watch history is empty';
+  if (store.activeSeriesId) return 'No episodes match these filters';
+  return 'No videos found';
+});
+
+const emptyBody = computed(() => {
+  if (store.videos.length === 0) {
+    return 'Check back soon for new motorcycle travel episodes and series.';
+  }
+  if (hasFilters.value) {
+    return 'Try adjusting your search query, creator, country, or experience filters.';
+  }
+  if (store.filter === 'Bookmarked') {
+    return 'Click Save on any episode while watching to bookmark it for later.';
+  }
+  if (store.filter === 'History') {
+    return 'Episodes you open or mark as watched will show up right here.';
+  }
+  return 'Try switching collections or clearing your filters.';
 });
 </script>
 
 <template>
-    <div class="feed-container">
-        <TransitionGroup
-            v-if="videoList.length > 0"
-            name="card"
-            tag="div"
-            class="video-grid"
-            :key="listKey"
-        >
-            <div
-                v-for="video in videoList"
-                :key="video.id"
-                class="video-card"
-                @click="actions.setVideo(video)"
-            >
-                <div class="thumb-wrap">
-                    <img :src="`https://img.youtube.com/vi/${video.youtube_id}/mqdefault.jpg`" alt="Thumbnail" loading="lazy">
-                    <div class="duration" v-if="video.duration_min">{{ video.duration_min }}m</div>
-                    <div v-if="video.watched" class="watched-badge"><i class="fa-solid fa-check"></i></div>
-                </div>
-                <div class="card-body">
-                    <div class="title">{{ video.title }}</div>
-                    <div class="loc" v-if="video.location">
-                        <i class="fa-solid fa-location-dot"></i> {{ video.location.city }}
-                    </div>
-                </div>
-            </div>
-        </TransitionGroup>
+  <section class="container feed-section">
+    <!-- Active Series Header Banner -->
+    <div v-if="store.activeSeriesId && activeSeries" class="series-banner">
+      <div class="series-banner-top">
+        <button type="button" class="back-series-btn" @click="actions.setSeries(null)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          All Series
+        </button>
+      </div>
 
-        <div v-else-if="!store.loading" class="empty-state">
-            <i class="fa-solid fa-ghost"></i>
-            <p v-if="store.filter === 'History'">You haven't watched any videos yet.</p>
-            <p v-else-if="store.filter === 'Bookmarked'">Your saved videos will appear here.</p>
-            <p v-else>No videos match these filters.</p>
-            <button @click="actions.resetFilters" class="btn-reset">Back to Explore</button>
+      <div class="series-banner-main">
+        <div class="series-banner-copy">
+          <h1 class="series-banner-title font-editorial">{{ activeSeries.title }}</h1>
+          <div class="series-banner-meta">
+            <span v-if="activeSeries.creator" class="meta-creator">{{ activeSeries.creator }}</span>
+            <span v-if="activeSeries.creator" class="meta-dot" aria-hidden="true">&middot;</span>
+            <span>{{ activeSeries.count }} {{ activeSeries.count === 1 ? 'Episode' : 'Episodes' }}</span>
+            <span class="meta-dot" aria-hidden="true">&middot;</span>
+            <span>{{ activeSeries.watchedCount }} watched</span>
+            <template v-if="activeSeries.totalKm > 0">
+              <span class="meta-dot" aria-hidden="true">&middot;</span>
+              <span>{{ fmtKm(activeSeries.totalKm) }}</span>
+            </template>
+          </div>
         </div>
+
+        <div class="series-progress-box">
+          <div class="series-progress-meta">
+            <span>Series progress</span>
+            <strong>{{ seriesProgressPct }}%</strong>
+          </div>
+          <div class="series-progress-track" role="progressbar" :aria-valuenow="seriesProgressPct" aria-valuemin="0" aria-valuemax="100">
+            <div class="series-progress-fill" :style="{ width: seriesProgressPct + '%' }"></div>
+          </div>
+        </div>
+      </div>
     </div>
+
+    <!-- Standard Section Header -->
+    <div v-else class="feed-header">
+      <h1 class="feed-title font-editorial">{{ pageHeading }}</h1>
+      <span v-if="!store.loading && allFiltered.length > 0" class="feed-count">
+        {{ allFiltered.length }} {{ allFiltered.length === 1 ? 'video' : 'videos' }}
+      </span>
+    </div>
+
+    <!-- Skeleton Loading Grid -->
+    <div v-if="store.loading" class="video-grid" aria-busy="true" aria-label="Loading videos">
+      <div v-for="n in 8" :key="n" class="skeleton-card">
+        <div class="vw-skeleton skeleton-thumb"></div>
+        <div class="skeleton-body">
+          <div class="vw-skeleton skeleton-line w-90"></div>
+          <div class="vw-skeleton skeleton-line w-65"></div>
+          <div class="vw-skeleton skeleton-line w-45 sm"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Video Grid -->
+    <template v-else-if="visibleVideos.length > 0">
+      <div class="video-grid">
+        <VideoCard
+          v-for="video in visibleVideos"
+          :key="video.id || video.youtube_id"
+          :video="video"
+          :show-series-name="!store.activeSeriesId"
+        />
+      </div>
+
+      <!-- Pagination -->
+      <div v-if="hasMore" class="load-more-wrap">
+        <p class="showing-text">
+          Showing {{ visibleVideos.length }} of {{ allFiltered.length }} videos
+        </p>
+        <button
+          id="btn-load-more"
+          type="button"
+          class="vw-btn vw-btn-soft load-more-btn"
+          @click="actions.loadMore()"
+        >
+          Load more videos
+        </button>
+      </div>
+    </template>
+
+    <!-- Context-aware Empty State -->
+    <div v-else class="empty-state">
+      <div class="empty-icon" aria-hidden="true">
+        <svg v-if="store.filter === 'Bookmarked'" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+        </svg>
+        <svg v-else-if="store.filter === 'History'" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+        <svg v-else width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+      </div>
+      <h2 class="empty-title font-editorial">{{ emptyTitle }}</h2>
+      <p class="empty-body">{{ emptyBody }}</p>
+      <div class="empty-actions">
+        <button
+          v-if="hasFilters"
+          type="button"
+          class="vw-btn vw-btn-primary"
+          @click="actions.resetAllFilters()"
+        >
+          Clear filters
+        </button>
+        <button
+          v-if="store.filter !== 'All' || store.activeSeriesId"
+          type="button"
+          class="vw-btn"
+          @click="actions.setFilter('All')"
+        >
+          Browse All Videos
+        </button>
+      </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.feed-container { padding: 12px; }
+.feed-section {
+  padding-block: 24px 56px;
+}
 
-.video-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+/* Feed Heading */
+.feed-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 20px;
+}
 
-/* Subtle card animation on filter change */
-.card-enter-active { transition: opacity 0.2s ease, transform 0.2s ease; }
-.card-leave-active { transition: opacity 0.15s ease, transform 0.15s ease; position: absolute; width: 100%; }
-.card-enter-from   { opacity: 0; transform: translateY(6px); }
-.card-leave-to     { opacity: 0; transform: translateY(-4px); }
-.card-move         { transition: transform 0.22s ease; }
+.feed-title {
+  margin: 0;
+  font-size: clamp(1.35rem, 2.2vw, 1.7rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--ink);
+}
 
-.video-card { background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.05); cursor: pointer; transition: transform 0.2s; }
-.video-card:active { transform: scale(0.98); }
+.feed-count {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
 
-.thumb-wrap { position: relative; aspect-ratio: 16/9; background: #f1f5f9; }
-.thumb-wrap img { width: 100%; height: 100%; object-fit: cover; }
-.duration { position: absolute; bottom: 8px; right: 8px; background: rgba(0,0,0,0.8); color: white; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; }
-.watched-badge { position: absolute; top: 8px; right: 8px; background: #f59e0b; color: white; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+/* Series Header Banner */
+.series-banner {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: 20px 24px 22px;
+  margin-bottom: 24px;
+  box-shadow: var(--shadow-xs);
+}
 
-.card-body { padding: 12px; }
-.title { font-weight: 700; font-size: 0.95rem; line-height: 1.4; color: #1e293b; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.loc { font-size: 0.8rem; color: #64748b; font-weight: 500; }
+.series-banner-top {
+  margin-bottom: 12px;
+}
 
-.empty-state { text-align: center; padding: 60px 20px; color: #94a3b8; }
-.empty-state i { font-size: 3rem; margin-bottom: 15px; opacity: 0.3; display: block; }
-.btn-reset { margin-top: 20px; background: #2563eb; color: white; border: none; padding: 10px 24px; border-radius: 20px; font-weight: 700; cursor: pointer; }
+.back-series-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 5px 6px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
 
-@media (min-width: 640px) { .video-grid { grid-template-columns: repeat(2, 1fr); } }
+.back-series-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.series-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 28px;
+}
+
+.series-banner-copy {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.series-banner-title {
+  margin: 0 0 8px;
+  font-size: clamp(1.45rem, 2.5vw, 1.95rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+  color: var(--ink);
+}
+
+.series-banner-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+}
+
+.meta-creator {
+  font-weight: 600;
+  color: var(--accent-hover);
+}
+
+.meta-dot {
+  color: var(--border-strong);
+}
+
+.series-progress-box {
+  width: 240px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.series-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+
+.series-progress-meta strong {
+  color: var(--accent-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.series-progress-track {
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.series-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width 0.35s var(--ease);
+}
+
+/* Responsive Grid: 1 -> 2 -> 3 -> 4 cols */
+.video-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+@media (min-width: 560px) {
+  .video-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+  }
+}
+
+@media (min-width: 900px) {
+  .video-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .video-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 24px;
+  }
+}
+
+/* Skeleton Cards */
+.skeleton-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.skeleton-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 0;
+}
+
+.skeleton-body {
+  padding: 14px 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.skeleton-line {
+  height: 14px;
+}
+
+.skeleton-line.sm {
+  height: 11px;
+}
+
+.w-90 {
+  width: 90%;
+}
+
+.w-65 {
+  width: 65%;
+}
+
+.w-45 {
+  width: 45%;
+}
+
+/* Pagination */
+.load-more-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 36px;
+}
+
+.showing-text {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.load-more-btn {
+  min-height: 42px;
+  padding: 0 28px;
+  font-size: 0.9rem;
+}
+
+/* Empty State */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 64px 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+}
+
+.empty-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+.empty-title {
+  margin: 0 0 8px;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.empty-body {
+  margin: 0 0 22px;
+  max-width: 420px;
+  font-size: 0.92rem;
+  color: var(--ink-secondary);
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
 </style>

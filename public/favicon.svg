@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VlogWorld">
+  <rect width="64" height="64" rx="16" fill="#0284C7" />
+  <circle cx="32" cy="32" r="20" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="2" />
+  <path d="M27 21.5L44 32L27 42.5V21.5Z" fill="#FFFFFF" />
+</svg>

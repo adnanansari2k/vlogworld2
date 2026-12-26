@@ -185,6 +185,10 @@ const countryISO = {
   "United Kingdom": "GB",
   "United States": "US",
   "Uruguay": "UY",
+  "USA": "US",
+  "UK": "GB",
+  "UAE": "AE",
+  "Antarctica": "AQ",
   "Uzbekistan": "UZ",
   "Vanuatu": "VU",
   "Vatican City": "VA",
@@ -194,23 +198,33 @@ const countryISO = {
   "Zambia": "ZM",
   "Zimbabwe": "ZW"
 };
-export function useCountry() {
 
+const isoToFlag = (code) =>
+  code
+    .toUpperCase()
+    .split("")
+    .map((char) => String.fromCodePoint(127397 + char.charCodeAt(0)))
+    .join("");
+
+export function useCountry() {
   const getFlag = (countryName) => {
     if (!countryName) return "🌍";
-    // normalize input
-    const cleaned = countryName.trim();
+    const cleaned = String(countryName).trim();
+    if (!cleaned) return "🌍";
 
-    const code = countryISO[cleaned];
+    const direct = countryISO[cleaned];
+    if (direct) return isoToFlag(direct);
 
-    if (!code) return "🌍";
+    if (cleaned.includes("/")) {
+      const flags = cleaned
+        .split("/")
+        .map((part) => countryISO[part.trim()])
+        .filter(Boolean)
+        .map(isoToFlag);
+      if (flags.length > 0) return flags.join("");
+    }
 
-    // convert ISO code to emoji flag
-    return code
-      .toUpperCase()
-      .split("")
-      .map(char => String.fromCodePoint(127397 + char.charCodeAt()))
-      .join("");
+    return "🌍";
   };
 
   return { getFlag };
